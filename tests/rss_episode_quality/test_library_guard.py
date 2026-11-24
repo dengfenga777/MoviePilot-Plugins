@@ -28,7 +28,7 @@ class Base:
     def post_message(self,**kw):self.data.setdefault('_messages',[]).append(kw)
 class Meta:
     def __init__(self,title=None,**kw):
-        self.name=title; self.begin_season=1; self.end_season=None
+        self.name=title; self.cn_name=None; self.en_name=title; self.begin_season=1; self.end_season=None
         self.season_list=[1]; self.episode_list=list(engine.file_scope(title,1)[1])
         self.season='S01'; self.season_episode='S01 episodes'
 class TorrentInfo(SimpleNamespace):pass
@@ -70,7 +70,7 @@ ns={'_PluginBase':Base,'Optional':Optional,'Any':Any,'Dict':Dict,'List':List,'Tu
     'MediaServerHelper':MediaHelper,'DownloaderHelper':DownloadHelper,
     'query_library':Mock(),'Library':engine.Library,'UncertainLibrary':engine.UncertainLibrary,
     'UnsafeSelection':engine.UnsafeSelection,'decide':engine.decide,'quality':engine.quality,'rank':engine.rank,'TARGETS':engine.TARGETS,'meets_target':engine.meets_target,'site_score':engine.site_score,
-    'file_scope':engine.file_scope,'TORRENT_EXISTS':'种子任务已存在，保留现有任务；请检查其选集和暂停状态','is_special':engine.is_special,'is_variant':engine.is_variant,'VIDEO':engine.VIDEO,'MetaInfo':Meta,
+    'file_scope':engine.file_scope,'TORRENT_EXISTS':'种子任务已存在，保留现有任务；请检查其选集和暂停状态','is_special':engine.is_special,'is_variant':engine.is_variant,'chinese_names':engine.chinese_names,'VIDEO':engine.VIDEO,'MetaInfo':Meta,
     'Context':SimpleNamespace,'TorrentInfo':TorrentInfo,'MediaInfo':SimpleNamespace,
     'SystemConfigKey':SimpleNamespace(SubscribeFilterRuleGroups='rules'),
     'RuleHelper':object,'SilentDownloadChain':Download,'SilentSubscribeChain':Subscribe,
@@ -694,6 +694,27 @@ class PluginTests(unittest.TestCase):
         with patch.dict(ns,{'MetaInfo':SpecialMeta}):self.run_check()
         self.assertEqual([c['episodes'] for c in Download.calls],[{11}])
         self.assertNotIn('failed',[d['status'] for d in self.plugin.data['decisions_v1']])
+    def test_misspelled_english_name_falls_back_to_chinese_name(self):
+        ns['query_library'].return_value=self.library(10)
+        tried=[]
+        def recognize(meta=None,**kw):
+            tried.append((meta.cn_name,meta.en_name))
+            return self.plugin.media if meta.cn_name=='代考风暴' and meta.en_name is None else None
+        self.plugin.chain=SimpleNamespace(recognize_media=recognize)
+        class BracketMeta(Meta):
+            # MoviePilot 解析时丢掉发布名后的方括号，英文名为 The Subtitute
+            def __init__(self,title=None,**kw):
+                Meta.__init__(self,title.split('[')[0],**kw); self.en_name='The Subtitute'
+        self.feed('The Subtitute S01E11 2160p WEB-DL-CHDWEB[韩剧：代考风暴 第一季 /代考生(港) | 主演:x]')
+        with patch.dict(ns,{'MetaInfo':BracketMeta}):self.run_check()
+        self.assertEqual(tried[0],(None,'The Subtitute'))
+        self.assertEqual([c['episodes'] for c in Download.calls],[{11}])
+    def test_unrecognized_without_chinese_name_is_skipped(self):
+        calls=[]
+        self.plugin.chain=SimpleNamespace(recognize_media=lambda **kw:(calls.append(1),None)[1])
+        self.feed('Unknown Show S01E11 1080p WEB-DL')
+        self.run_check()
+        self.assertEqual(len(calls),1); self.assertEqual(Download.calls,[])
     def test_pack_variant_files_are_not_selected(self):
         self.plugin._skip_unknown_episodes=False
         self.pack(['节目.S01E11.2160p.mkv','节目.纯享.S01E11.Pure.2160p.mkv','节目.加更.S01E12.Plus.2160p.mkv'])

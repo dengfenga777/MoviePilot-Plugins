@@ -25,7 +25,7 @@ from app.plugins import _PluginBase
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
-                     TARGETS, meets_target, site_score, is_special, is_variant)
+                     TARGETS, meets_target, site_score, is_special, is_variant, chinese_names)
 from .adapters import query_library, submit_selected, TORRENT_EXISTS
 
 lock = Lock()
@@ -163,7 +163,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.8"
+    plugin_version = "1.5.9"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1391,6 +1391,19 @@ class RssEpisodeQuality(_PluginBase):
                     self.__remember_skip(skip_cache, rss_key, "未识别到有效数据", 24)
                     continue
                 mediainfo: MediaInfo = self.chain.recognize_media(meta=meta)
+                if not mediainfo:
+                    # 英文名拼错或 TMDB 缺英文名时，改用标题方括号/副标题里的中文名再试
+                    original_names = (meta.cn_name, meta.en_name)
+                    for cn_name in chinese_names(title, description):
+                        if cn_name == meta.cn_name:
+                            continue
+                        meta.cn_name, meta.en_name = cn_name, None
+                        mediainfo = self.chain.recognize_media(meta=meta)
+                        if mediainfo:
+                            logger.info(f"{title} - 英文名未识别，按中文名“{cn_name}”识别为 {mediainfo.title_year}")
+                            break
+                    if not mediainfo:
+                        meta.cn_name, meta.en_name = original_names
                 if not mediainfo:
                     logger.warning(f'未识别到媒体信息，标题：{title}')
                     # 识别失败可能是临时网络问题，只短暂缓存

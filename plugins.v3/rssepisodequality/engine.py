@@ -205,6 +205,31 @@ def is_variant(name):
     return _VARIANT.search(str(name or '')) is not None
 
 
+# 站点在发布名后的方括号或副标题里写中文名，如“-CHDWEB[韩剧：代考风暴 第一季 第1-2集 /代考生(港)/대리수능 | ...]”。
+# 英文名拼错或 TMDB 无英文名时，用它再识别一次。
+_CN_PREFIX = re.compile(r'^[^：:\s\[\]/|]{1,6}[：:]\s*')
+_CN_CUT = re.compile(r'[\s/|｜\[\]【】(（]|第[一二三四五六七八九十百\d]+[季集]|全\d+集')
+
+
+def chinese_names(*texts, limit=3):
+    """从发布名后的方括号和副标题中取中文剧名候选（含 / 分隔的别名）。"""
+    names = []
+    for text in texts:
+        text = str(text or '')
+        # 开头的方括号是站点分类（如 [TV Series/剧集(合集）]），不是剧名
+        parts = re.findall(r'(?<=.)\[([^\[\]]+)', text) or [text]
+        for part in parts:
+            head = re.split(r'[|｜]', part, maxsplit=1)[0]
+            for segment in head.split('/'):
+                name = _CN_CUT.split(_CN_PREFIX.sub('', segment.strip()), 1)[0].strip(' ：:-')
+                if (len(name) >= 2 and re.search(r'[\u4e00-\u9fff]', name)
+                        and '字幕' not in name and name not in names):
+                    names.append(name)
+                if len(names) >= limit:
+                    return names
+    return names
+
+
 @dataclass
 class Plan:
     selected: set = field(default_factory=set)
