@@ -38,10 +38,13 @@ def _stub_moviepilot():
             return NS(title="某剧", year="2026", seasons={1: list(range(1, 11))})
 
         @staticmethod
-        def media_exists(mediainfo):
+        def media_exists(mediainfo, server=None):
             calls.lib_checks += 1
+            calls.lib_servers.append(server)
             if isinstance(calls.library, Exception):
                 raise calls.library
+            if server is None and calls.local_only:   # 本地文件有、媒体服务器还没有
+                return NS(seasons=calls.local_only)
             return None if calls.library is None else NS(seasons=calls.library)
 
     class _PluginBase:
@@ -85,6 +88,7 @@ def _stub_moviepilot():
         "app.schemas.types": {"MediaSource": MediaSource, "MediaType": MediaType, "EventType": EventType},
         "app.sdk": {}, "app.sdk.config": {"settings": NS(PROXY_HOST=None)},
         "app.sdk.events": {"eventmanager": _EventManager(), "Event": object},
+        "app.sdk.services": {"MediaServerHelper": lambda: NS(get_services=lambda: {"EMBY": NS()})},
         "app.sdk.logging": {"logger": NS(info=print, warning=print, error=lambda *a, **k: print(*a))},
     }
     for name, attrs in mods.items():
@@ -99,6 +103,7 @@ class SimpleCalls:
         self.search, self.download, self.results, self.seasons = [], [], [], [1]
         self.fail, self.saved_config = set(), None
         self.library, self.lib_checks = None, 0  # 媒体库里已有的 {季: [集]}，None = 库里没有
+        self.lib_servers, self.local_only = [], None
 
 
 def ctx(title, season, b=None, e=None, seeders=5, pri=0, free=True, gb=2):
@@ -282,6 +287,7 @@ class FlowTest(unittest.TestCase):
         calls.download.clear()
         calls.seasons = [1]
         calls.library, calls.lib_checks = None, 0
+        calls.lib_servers, calls.local_only = [], None
         self.p = plugin_mod.TgEpisodeRequest()
         self.p.init_plugin({"enabled": False, "admin_ids": "999", "auto_download": False, "config_version": 2})
         self.bot = FakeBot()
@@ -342,13 +348,14 @@ class FlowTest(unittest.TestCase):
         qb = Qb()
         mod = types.ModuleType("app.sdk.services")
         mod.DownloaderHelper = lambda: NS(get_services=lambda: {"qb": NS(instance=qb, type="qbittorrent")})
+        orig_services = sys.modules.get("app.sdk.services")
         sys.modules["app.sdk.services"] = mod
         try:
             calls.results = [ctx("S01E11-E12", 1, 11, 12)]
             self.p.init_plugin({"enabled": False, "auto_download": True, "config_version": 2})
             self.handle(self.msg("tmdb 123 缺第11集"))
         finally:
-            del sys.modules["app.sdk.services"]
+            sys.modules["app.sdk.services"] = orig_services
         self.assertEqual(qb.set, [{"torrent_hash": "hash1", "file_ids": [0], "priority": 1}])
         self.assertEqual(qb.started, ["hash1"])
 
@@ -509,6 +516,7 @@ class WaitLibraryTest(unittest.TestCase):
         calls.download.clear()
         calls.seasons = [1]
         calls.library, calls.lib_checks = None, 0
+        calls.lib_servers, calls.local_only = [], None
         self.p = plugin_mod.TgEpisodeRequest()
         self.p.init_plugin({"enabled": False, "config_version": 2, "check_library": False})
         self.p.get_state = lambda: True
@@ -550,6 +558,19 @@ class WaitLibraryTest(unittest.TestCase):
         self.assertIn("E06", self.notices()[-1])
         self.assertEqual(self.p.get_data("arrivals"), {})
 
+    def test_local_file_without_upload_does_not_count(self):
+        calls.results = [ctx("Movie A 2160p", None, seeders=30)]
+        self.handle("tmdb movie 550 求")
+        self.p.on_transfer_complete(arrived())
+        calls.local_only = {}                              # 本地整理好了，还没上传 / 生成 strm
+        self.poll()
+        self.assertEqual(self.notices(), [])
+        self.assertIn("EMBY", calls.lib_servers)
+        self.assertNotIn(None, calls.lib_servers)          # 只按媒体服务器查
+        calls.library = {}
+        self.poll()
+        self.assertEqual(len(self.notices()), 1)
+
     def test_movie_and_history_path(self):
         calls.results = [ctx("Movie A 2160p", None, seeders=30)]
         self.handle("tmdb movie 550 求")
@@ -577,6 +598,7 @@ class MultiSeasonTest(unittest.TestCase):
         calls.download.clear()
         calls.seasons = [1, 2, 3]
         calls.library, calls.lib_checks = None, 0
+        calls.lib_servers, calls.local_only = [], None
         self.pms = FakePms({1: 25})
         self._orig = plugin_mod.PmsClient
         plugin_mod.PmsClient = self.pms
@@ -665,6 +687,7 @@ class BillingTest(unittest.TestCase):
         calls.download.clear()
         calls.seasons = [1]
         calls.library, calls.lib_checks = None, 0
+        calls.lib_servers, calls.local_only = [], None
         self.pms = FakePms({1: 50, 2: 5})
         self._orig = plugin_mod.PmsClient
         plugin_mod.PmsClient = self.pms
@@ -786,6 +809,7 @@ class AutoDeleteTest(unittest.TestCase):
         calls.download.clear()
         calls.seasons = [1]
         calls.library, calls.lib_checks = None, 0
+        calls.lib_servers, calls.local_only = [], None
         self.p = plugin_mod.TgEpisodeRequest()
         self.p.init_plugin({"enabled": False, "config_version": 2, "auto_delete": 3, "delete_request": True})
         self.bot = FakeBot()

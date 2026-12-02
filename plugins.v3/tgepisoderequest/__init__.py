@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.chain.download import DownloadChain
@@ -49,7 +50,7 @@ class TgEpisodeRequest(_PluginBase):
     # 插件图标
     plugin_icon = "Telegram_A.png"
     # 插件版本
-    plugin_version = "1.6.1"
+    plugin_version = "1.6.2"
     # 插件作者
     plugin_author = "misaya"
     # 作者主页
@@ -974,6 +975,31 @@ class TgEpisodeRequest(_PluginBase):
                             f"，等媒体库里出现后再提醒")
                 self.save_data("arrivals", arrivals)
 
+    def __media_server_exists(self, media) -> Optional[Any]:
+        """只查媒体服务器（Emby / Plex / Jellyfin）。MoviePilot 默认的 media_exists 在媒体服务器里找不到时
+        会退回检查本地文件，本地整理完但还没上传、没生成 strm 时也会算存在，所以这里逐个服务器指定查询。"""
+        try:
+            from app.sdk.services import MediaServerHelper
+            names = list((MediaServerHelper().get_services() or {}).keys())
+        except Exception as e:
+            logger.warning(f"TG群组智能补集：获取媒体服务器列表失败：{e}")
+            names = []
+        if not names:
+            logger.warning("TG群组智能补集：没有可用的媒体服务器，无法确认是否已入库，继续等待")
+            return None
+        seasons: Dict[int, set] = {}
+        found = False
+        for name in names:
+            exist = self.chain.media_exists(mediainfo=media, server=name)
+            if not exist:
+                continue
+            found = True
+            for n, eps in (getattr(exist, "seasons", None) or {}).items():
+                seasons.setdefault(n, set()).update(eps or [])
+        if not found:
+            return None
+        return SimpleNamespace(seasons={n: sorted(e) for n, e in seasons.items()})
+
     def __poll_library(self):
         """已整理的请求去媒体库里查，上传完、媒体库里能看到了才算入库。"""
         with self._data_lock:
@@ -987,7 +1013,7 @@ class TgEpisodeRequest(_PluginBase):
                         mtype=MediaType.MOVIE if rec["is_movie"] else MediaType.TV,
                         media_source=MediaSource.TMDB, media_id=str(rec["tmdbid"]))
                 media = media_cache[key]
-                exist = self.chain.media_exists(mediainfo=media) if media else None
+                exist = self.__media_server_exists(media) if media else None
             except Exception as e:
                 logger.warning(f"TG群组智能补集：查询媒体库失败（{rec.get('title') or rec['tmdbid']}）：{e}")
                 continue
