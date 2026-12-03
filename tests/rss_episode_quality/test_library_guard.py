@@ -742,6 +742,8 @@ class PluginTests(unittest.TestCase):
         with patch.object(time,'sleep') as sleep:
             self.assertEqual(plugin._RssEpisodeQuality__fetch_rss('https://x.invalid/'),[{'title':'x'}])
         sleep.assert_called_once()
+        # CHD 等站 60 秒内只允许刷新一次
+        self.assertGreaterEqual(sleep.call_args.args[0],61)
     def test_expired_rss_is_not_retried(self):
         calls=[]
         ns['RssHelper']=lambda:SimpleNamespace(parse=lambda *a,**k:(calls.append(1),None)[1])

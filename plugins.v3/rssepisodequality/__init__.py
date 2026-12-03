@@ -42,8 +42,9 @@ SETTLED_REASONS = ("已达到目标画质", "媒体库已有", "同档或降级�
 LIBRARY_DATA_ERRORS = ("缺少可信季集编号", "缺少媒体ID")
 # 认不出集号而直接下载整个种子后，同一 RSS 条目不再重复处理的时长（小时）
 DIRECT_SKIP_HOURS = 7 * 24
-# RSS 请求失败后的重试间隔（秒）
-RSS_RETRY_SECONDS = 5
+# RSS 请求失败后的重试间隔（秒）。CHD 等站同一账号 60 秒内只允许刷新一次 RSS
+# （返回“Prevent refresh and try again after 60s”），和 Vertex 等刷流工具共用账号时要等满 60 秒再试
+RSS_RETRY_SECONDS = 61
 _SECRET_PARAM = re.compile(r"((?:passkey|apikey|api_key|token|authkey|rsskey|sign|uid|key)=)[^&\s]+", re.IGNORECASE)
 
 
@@ -163,7 +164,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.9"
+    plugin_version = "1.5.10"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
