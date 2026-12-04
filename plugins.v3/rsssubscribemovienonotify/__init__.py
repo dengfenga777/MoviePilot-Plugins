@@ -129,7 +129,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "2.3.0"
+    plugin_version = "2.4.0"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -926,12 +926,14 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         return {
             "title": title, "rss_key": rss_key, "meta": meta, "mediainfo": mediainfo,
             "torrentinfo": torrentinfo, "res": resolution(title), "size": size_value,
+            # 订阅规则组里的优先级（越大越好，未开规则过滤时为 0）
+            "pri": int(getattr(torrentinfo, "pri_order", 0) or 0) if self._filter else 0,
             "media_key": f"{mediainfo.media_source.value}:{mediainfo.media_id}",
         }
 
     def __handle_movie(self, media_key: str, candidates: List[dict], downloads: dict, history: List[dict],
                        processed_keys: set, downloadchain, subscribechain) -> None:
-        """同一部电影的多个版本只挑一个：分辨率优先，同分辨率体积大（码率高）优先，再按 RSS 源顺序。"""
+        """同一部电影的多个版本只挑一个：分辨率优先，同分辨率按订阅规则组优先级，再体积大（码率高）优先，最后按 RSS 源顺序。"""
         mediainfo: MediaInfo = candidates[0]["mediainfo"]
         if self._action != "download":
             first = candidates[0]
@@ -978,7 +980,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
                 # 媒体库已有版本算作一次下载，只再升级一次
                 record = {"res": have, "count": 1}
                 candidates = [c for c in candidates if c["res"] > have]
-        ranked = sorted(candidates, key=lambda c: (-c["res"], -c["size"], c["order"]))
+        ranked = sorted(candidates, key=lambda c: (-c["res"], -c.get("pri", 0), -c["size"], c["order"]))
         for candidate in ranked:
             result = downloadchain.download_single(
                 context=Context(

@@ -4,6 +4,13 @@ MoviePilot plugin: 电影订阅无通知。
 
 This MoviePilot V3 plugin is based on `RssSubscribeNoNotify` and is intended for movie RSS feeds. It keeps RSS matching, subscribe, download, history, and scheduling behavior, but only processes recognized movies and suppresses notifications.
 
+## 2.4.0：同分辨率按规则组优先级挑版本
+
+- 打开“过滤”（使用订阅规则组）后，同一部电影同分辨率的多个版本，先按“电影”规则组的优先级挑，
+  例如 `4K & REMUX & HDR > 4K & REMUX > 4K & DOLBY > 4K & HDR > 4K & H265 > 4K`，再比体积，最后按 RSS 源顺序。
+- 规则组里没有的画质（如 720p）直接不下。
+- 升级仍只看分辨率（1080p → 2160p 升级一次），同分辨率不会因为规则更好再下一次。
+
 ## 2.3.0：媒体库已有的电影也能升级
 
 - 媒体库已有这部电影时，查 Emby/Jellyfin 里已有版本的分辨率（strm 没有视频流信息，就看文件名里的 2160p/1080p）。

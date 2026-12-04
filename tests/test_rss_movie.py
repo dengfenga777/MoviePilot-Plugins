@@ -123,6 +123,31 @@ class MovieTests(unittest.TestCase):
         self.run_check()
         self.assertEqual(len(Download.calls), 1)
 
+    def test_same_resolution_prefers_rule_group_priority(self):
+        # 电影规则组：4K & REMUX > 4K & HDR > 4K；同分辨率先看规则优先级，再看体积
+        def pri(title):
+            return 100 if 'REMUX' in title else 99 if 'HDR' in title else 98 if '2160p' in title else 92
+        def filter_torrents(rule_groups=None, torrent_list=None, mediainfo=None):
+            for torrent in torrent_list:
+                torrent.pri_order = pri(torrent.title)
+            return [t for t in torrent_list if '720p' not in t.title]
+        self.plugin._filter = True
+        self.plugin.chain.filter_torrents.side_effect = filter_torrents
+        groups = SimpleNamespace(get_rule_group_by_media=lambda **kw: [SimpleNamespace(name='电影')])
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 40), ('Dear You 2026 2160p HDR WEB-DL', 20),
+                  ('Dear You 2026 2160p UHD BluRay REMUX', 60), ('Dear You 2026 720p WEB-DL', 1))
+        self.feed('b.invalid', ('Other 2026 1080p WEB-DL', 9), ('Other 2026 720p WEB-DL', 1))
+        with patch.object(plugin_module, 'RuleHelper', lambda: groups):
+            self.run_check()
+        self.assertEqual(sorted(Download.calls), ['Dear You 2026 2160p UHD BluRay REMUX', 'Other 2026 1080p WEB-DL'])
+        # 体积大但规则优先级低的不会被选中
+        Download.calls = []; self.plugin.save_data('movie_downloads_v1', {}); self.plugin.save_data('history', [])
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 40), ('Dear You 2026 2160p HDR WEB-DL', 20))
+        self.feed('b.invalid')
+        with patch.object(plugin_module, 'RuleHelper', lambda: groups):
+            self.run_check()
+        self.assertEqual(Download.calls, ['Dear You 2026 2160p HDR WEB-DL'])
+
     def test_each_movie_gets_one_download(self):
         self.feed('a.invalid', ('Dear You 2026 2160p', 10), ('Other 2026 2160p', 10), ('Other 2026 1080p', 5))
         self.run_check()
