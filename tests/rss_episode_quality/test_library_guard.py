@@ -628,6 +628,42 @@ class PluginTests(unittest.TestCase):
         self.pack([f'Show.S01E{i:02}.mkv' for i in range(1,13)])
         ns['query_library'].return_value=self.library(10); self.run_check()
         self.assertEqual([c['episodes'] for c in Download.calls],[{11,12}])
+    def test_chase_pack_below_target_waits_for_high_quality(self):
+        self.chase()
+        files=[f'Show.S01E{i:02}.mkv' for i in range(1,13)]
+        ns['query_library'].return_value=self.library(10)
+        now=[1_000_000.0]
+        with patch.object(time,'time',lambda:now[0]):
+            # 只有 1080p 整季包：先等
+            self.pack(files,title='Show.S01.1080p.WEB-DL')
+            self.run_check()
+            self.assertEqual(Download.calls,[])
+            # 10 分钟后 4K 版进了 RSS：只下 4K
+            now[0]+=600
+            self.pack(files,title='Show.S01.2160p.WEB-DL')
+            self.run_check()
+            # 只提交了一次，且是 4K 包（库里 1080p 的集一并升级）
+            self.assertEqual(len(Download.calls),1); self.assertIn(11,Download.calls[0]['episodes'])
+            submitted=[d for d in self.plugin.data['decisions_v1'] if d['status']=='submitted']
+            self.assertEqual([d['title'] for d in submitted],['Show.S01.2160p.WEB-DL'])
+    def test_chase_pack_below_target_downloads_after_wait(self):
+        self.chase()
+        files=[f'Show.S01E{i:02}.mkv' for i in range(1,13)]
+        ns['query_library'].return_value=self.library(10)
+        now=[1_000_000.0]
+        with patch.object(time,'time',lambda:now[0]):
+            self.pack(files,title='Show.S01.1080p.WEB-DL')
+            self.run_check()
+            now[0]+=29*60; self.run_check()
+            self.assertEqual(Download.calls,[])
+            now[0]+=2*60; self.run_check()
+            self.assertEqual([c['episodes'] for c in Download.calls],[{11,12}])
+    def test_chase_single_episode_below_target_is_not_delayed(self):
+        self.chase()
+        ns['query_library'].return_value=self.library(10)
+        self.feed('Show.S01E11.1080p.WEB-DL')
+        self.run_check()
+        self.assertEqual([c['episodes'] for c in Download.calls],[{11}])
     def test_pack_fills_gaps_too(self):
         self.pack([f'Show.S01E{i:02}.mkv' for i in range(1,13)])
         lib=self.library(12); del lib.episodes[(1,3)]
