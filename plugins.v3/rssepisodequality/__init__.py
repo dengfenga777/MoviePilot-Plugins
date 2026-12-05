@@ -164,7 +164,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.10"
+    plugin_version = "1.5.11"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1167,7 +1167,8 @@ class RssEpisodeQuality(_PluginBase):
         return [f"{source}:{mediainfo.media_id}:S{int(season)}:E{int(ep)}"
                 for ep in sorted(set(episodes))]
 
-    def __torrent_scope(self, context, downloader):
+    def __torrent_scope(self, context, downloader, default_season=None):
+        """读取种子文件列表的季集；文件名没写季号（如 TVB 的“Ep31”）时沿用标题的季号。"""
         from torrentool.api import Torrent
         content, _, _ = downloader.download_torrent(context.torrent_info)
         if not isinstance(content, bytes):
@@ -1179,7 +1180,7 @@ class RssEpisodeQuality(_PluginBase):
         for file in torrent.files:
             if Path(file.name).suffix.lower() not in VIDEO or is_special(file.name) or is_variant(file.name):
                 continue
-            season, episodes = file_scope(file.name, None)
+            season, episodes = file_scope(file.name, default_season)
             if season is None or not episodes:
                 raise UnsafeSelection("种子视频文件没有明确季集编号")
             season_episodes.setdefault(season, set()).update(episodes)
@@ -1542,7 +1543,8 @@ class RssEpisodeQuality(_PluginBase):
                     try:
                         if len(seasons) > 1:
                             raise UnsafeSelection("标题包含多季")
-                        torrent_content, chosen_season, requested = self.__torrent_scope(context, downloadchain)
+                        torrent_content, chosen_season, requested = self.__torrent_scope(
+                            context, downloadchain, default_season=meta.begin_season or 1)
                         meta.begin_season = chosen_season
                         meta.end_season = None
                     except UnsafeSelection as err:

@@ -616,6 +616,14 @@ class PluginTests(unittest.TestCase):
                            'piece length':16384,'pieces':b'0'*20}}).to_string(),'Show',names
         Download.download_torrent=torrent
         self.addCleanup(setattr,Download,'download_torrent',original)
+    def test_pack_without_season_in_file_names_uses_title_season(self):
+        # TVB 整季包：文件名只有 Ep31，没有 S01；应按标题季号对比媒体库，只下缺的集
+        self.pack([f'Jade Show Ep{i:02} 202611{i:02} HDTV 1080i x264-CHDHKTV.mkv' for i in range(1,13)],
+                  title='Jade Show Complete HDTV 1080i x264-CHDHKTV')
+        ns['query_library'].return_value=self.library(10)
+        self.run_check()
+        self.assertEqual([c['episodes'] for c in Download.calls],[{11,12}])
+        self.assertNotIn('direct',json.dumps(self.plugin.data.get('decisions_v1'),ensure_ascii=False))
     def test_pack_downloads_only_missing_episodes(self):
         self.pack([f'Show.S01E{i:02}.mkv' for i in range(1,13)])
         ns['query_library'].return_value=self.library(10); self.run_check()
