@@ -40,8 +40,6 @@ SETTLED_REASONS = ("已达到目标画质", "媒体库已有", "同档或降级�
                    "疑似标题虚标")
 # 单部剧自身的数据问题：重试无用，也不代表媒体库整体不可用
 LIBRARY_DATA_ERRORS = ("缺少可信季集编号", "缺少媒体ID")
-# 追更模式下，整季包（标题没写集号）未达目标画质时先等这么久（分钟），期间出了目标画质版本就只下它
-PACK_WAIT_MINUTES = 30
 # 认不出集号而直接下载整个种子后，同一 RSS 条目不再重复处理的时长（小时）
 DIRECT_SKIP_HOURS = 7 * 24
 # RSS 请求失败后的重试间隔（秒）。CHD 等站同一账号 60 秒内只允许刷新一次 RSS
@@ -166,7 +164,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.12"
+    plugin_version = "1.5.11"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1490,12 +1488,6 @@ class RssEpisodeQuality(_PluginBase):
         if any(not isinstance(value, dict) for value in ledger.values()):
             raise ValueError("待完成下载记录条目异常")
         upgrade_attempts = self.__load_upgrade_attempts()
-        pack_seen = self.get_data("pack_first_seen_v1") or {}
-        if not isinstance(pack_seen, dict):
-            pack_seen = {}
-        # 只保留一天内见过的整季包
-        pack_seen = {k: v for k, v in pack_seen.items()
-                     if isinstance(v, (int, float)) and time.time() - v < 86400}
         download_services = DownloaderHelper().get_services()
         pending_cache = {}
         helper = MediaServerHelper()
@@ -1543,7 +1535,6 @@ class RssEpisodeQuality(_PluginBase):
                     continue
                 seasons = list(getattr(meta, "season_list", None) or [])
                 requested = sorted(set(meta.episode_list or []))
-                is_pack = not requested
                 torrent_content = None
                 chosen_season = meta.begin_season
                 # 标题没有集数（整季包/更新包）：拆包按文件名识别，再和媒体库对比只下缺的集；
@@ -1616,17 +1607,6 @@ class RssEpisodeQuality(_PluginBase):
                         if count >= self._max_downloads:
                             plan.selected.discard(ep)
                             plan.reasons[str(ep)] = f"已达每集最多下载次数（{count}/{self._max_downloads}）"
-                # 整季包不是追更：没到目标画质时先等一会儿，站点的高画质版常常晚几分钟才进 RSS，
-                # 避免先下 1080p、入库后又升级下 4K
-                if (self._mode == "chase" and is_pack and plan.selected
-                        and meets_target(candidate, target) is not True):
-                    first_seen = pack_seen.setdefault(rss_key, time.time())
-                    waited = (time.time() - first_seen) / 60
-                    if waited < PACK_WAIT_MINUTES:
-                        for ep in sorted(plan.selected):
-                            plan.reasons[str(ep)] = (f"整季包未达目标画质，先等 {PACK_WAIT_MINUTES} 分钟看有没有高画质版"
-                                                     f"（已等 {int(waited)} 分钟）")
-                        plan.selected = set()
                 selected = plan.selected
 
                 def plan_details():
@@ -1791,7 +1771,6 @@ class RssEpisodeQuality(_PluginBase):
         self.__prune_ledger(ledger, download_services, pending_cache)
         # Persist pending removals as well as successful additions.
         self.save_data("pending_downloads_v2", ledger)
-        self.save_data("pack_first_seen_v1", pack_seen)
         # 保存历史记录
         self.__persist_history(history)
         # 缓存只清理一次
