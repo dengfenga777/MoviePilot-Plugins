@@ -46,6 +46,24 @@ def resolution(title) -> int:
     return int(match.group(1)) if match else 0
 
 
+# 与 MoviePilot 内置“中字”（CNSUB）规则同一套写法
+_CNSUB = re.compile(
+    r"[中国國繁简](/|\s|\\|\|)?[繁简英粤]|[英简繁](/|\s|\\|\|)?[中繁简]"
+    r"|繁體|简体|[中国國][字配]|国语|國語|中文|中字|简日|繁日|简繁|繁体"
+    r"|([\s,.\-\[])(chs|cht)(|[\s,.\-\]])"
+    r"|(?<![a-z0-9])(?<!\d\s)(gb|big5)(?![a-z0-9])", re.IGNORECASE)
+
+
+def has_cnsub(text) -> bool:
+    """标题或副标题里写了中文字幕。"""
+    return bool(_CNSUB.search(str(text or "")))
+
+
+def chinese_original(mediainfo) -> bool:
+    """华语片本身就是中文，不用等中字版。"""
+    return str(getattr(mediainfo, "original_language", "") or "").lower() in ("zh", "cn", "yue")
+
+
 def source_resolution(source: dict) -> int:
     """媒体库单个版本的分辨率：优先视频流宽高，strm 等没有流信息时看文件名，认不出返回 0。"""
     for stream in source.get("MediaStreams") or []:
@@ -129,7 +147,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "2.4.0"
+    plugin_version = "2.5.0"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -926,6 +944,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         return {
             "title": title, "rss_key": rss_key, "meta": meta, "mediainfo": mediainfo,
             "torrentinfo": torrentinfo, "res": resolution(title), "size": size_value,
+            "cnsub": has_cnsub(f"{title} {description or ''}"),
             # 订阅规则组里的优先级（越大越好，未开规则过滤时为 0）
             "pri": int(getattr(torrentinfo, "pri_order", 0) or 0) if self._filter else 0,
             "media_key": f"{mediainfo.media_source.value}:{mediainfo.media_id}",
@@ -957,15 +976,27 @@ class RssSubscribeMovieNoNotify(_PluginBase):
             self.__add_history(history, processed_keys, mediainfo, first)
             return
         record = downloads.get(media_key)
+        sub_upgrade = False
         if isinstance(record, dict):
             have = int(record.get("res") or 0)
-            if int(record.get("count") or 1) >= MAX_DOWNLOADS_PER_MOVIE:
-                logger.info(f'{mediainfo.title_year} 已下载 {record.get("count")} 次，不再下载')
+            # 已下的版本没中字（外语片）：出了同分辨率或更高的中字版，再下一次
+            have_sub = record.get("cnsub")
+            if have_sub is None:
+                have_sub = has_cnsub(record.get("title"))
+            want_sub = not have_sub and not chinese_original(mediainfo) and not record.get("sub_upgraded")
+            higher = ([c for c in candidates if c["res"] > have]
+                      if int(record.get("count") or 1) < MAX_DOWNLOADS_PER_MOVIE else [])
+            with_sub = [c for c in candidates if c["cnsub"] and c["res"] >= have] if want_sub else []
+            if not higher and not with_sub:
+                if int(record.get("count") or 1) >= MAX_DOWNLOADS_PER_MOVIE and not want_sub:
+                    logger.info(f'{mediainfo.title_year} 已下载 {record.get("count")} 次，不再下载')
+                else:
+                    logger.info(f'{mediainfo.title_year} 已下载 {have or "未知"}p'
+                                f'{"（无中字，等中字版）" if want_sub else ""}，没有更好的版本')
                 return
-            candidates = [c for c in candidates if c["res"] > have]
-            if not candidates:
-                logger.info(f'{mediainfo.title_year} 已下载 {have or "未知"}p，没有更高分辨率的版本')
-                return
+            # 有中字版时只在中字版里挑，避免又下一个没中字的
+            sub_upgrade = bool(with_sub)
+            candidates = with_sub or higher
         else:
             record = None
             # 媒体库已存在
@@ -995,10 +1026,13 @@ class RssSubscribeMovieNoNotify(_PluginBase):
                 logger.error(f'{candidate["title"]} 下载失败，尝试下一个版本')
                 continue
             logger.info(f'{mediainfo.title_year} 共 {len(candidates)} 个版本，'
-                        f'{"升级" if record else "下载"}：{candidate["title"]}')
+                        f'{"补中字版" if sub_upgrade else "升级" if record else "下载"}：{candidate["title"]}')
             downloads[media_key] = {
-                "res": candidate["res"], "count": (record or {}).get("count", 0) + 1,
+                "res": max(candidate["res"], int((record or {}).get("res") or 0)),
+                "count": (record or {}).get("count", 0) + 1,
                 "title": candidate["title"], "t": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "cnsub": candidate["cnsub"] or chinese_original(mediainfo),
+                "sub_upgraded": bool((record or {}).get("sub_upgraded") or sub_upgrade),
             }
             if len(downloads) > DOWNLOAD_RECORD_LIMIT:
                 for key in sorted(downloads, key=lambda k: str(downloads[k].get("t")))[:-DOWNLOAD_RECORD_LIMIT]:

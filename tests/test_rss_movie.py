@@ -148,6 +148,54 @@ class MovieTests(unittest.TestCase):
             self.run_check()
         self.assertEqual(Download.calls, ['Dear You 2026 2160p HDR WEB-DL'])
 
+    def test_no_subtitle_download_gets_one_chinese_subtitle_version(self):
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 20))
+        self.run_check()
+        # 同分辨率出了中字版：补下一次
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 20), ('Dear You 2026 1080p [简繁中字]', 5),
+                  ('Dear You 2026 2160p WEB-DL [简繁中字]', 18))
+        self.run_check()
+        self.assertEqual(Download.calls, ['Dear You 2026 2160p WEB-DL', 'Dear You 2026 2160p WEB-DL [简繁中字]'])
+        # 已有中字版，之后不再为中字下载
+        self.feed('a.invalid', ('Dear You 2026 2160p REMUX [中字]', 60))
+        self.run_check()
+        self.assertEqual(len(Download.calls), 2)
+
+    def test_chinese_subtitle_upgrade_after_resolution_upgrade(self):
+        self.feed('a.invalid', ('Dear You 2026 1080p', 5))
+        self.run_check()
+        self.feed('a.invalid', ('Dear You 2026 2160p', 20))
+        self.run_check()
+        self.feed('a.invalid', ('Dear You 2026 2160p 中字', 20))
+        self.run_check()
+        self.feed('a.invalid', ('Dear You 2026 2160p 中字 HQ', 40))
+        self.run_check()
+        self.assertEqual(Download.calls, ['Dear You 2026 1080p', 'Dear You 2026 2160p', 'Dear You 2026 2160p 中字'])
+
+    def test_legacy_record_without_subtitle_flag(self):
+        self.plugin.save_data('movie_downloads_v1', {'tmdb:1': {'res': 2160, 'count': 1, 'title': 'Dear You 2026 2160p AMZN WEB-DL'}})
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 30), ('Dear You 2026 2160p 简繁英字幕', 20))
+        self.run_check()
+        self.assertEqual(Download.calls, ['Dear You 2026 2160p 简繁英字幕'])
+
+    def test_legacy_record_with_subtitles_or_chinese_movie_is_left_alone(self):
+        self.plugin.save_data('movie_downloads_v1', {'tmdb:1': {'res': 2160, 'count': 1, 'title': 'Dear You 2026 2160p 中字'}})
+        self.feed('a.invalid', ('Dear You 2026 2160p 简繁英字幕', 20))
+        self.run_check()
+        self.assertEqual(Download.calls, [])
+        self.plugin.chain.recognize_media.side_effect = lambda meta: SimpleNamespace(**{**vars(movie()), 'original_language': 'zh'})
+        self.plugin.save_data('movie_downloads_v1', {'tmdb:1': {'res': 2160, 'count': 1, 'title': 'Dear You 2026 2160p WEB-DL'}})
+        self.run_check()
+        self.assertEqual(Download.calls, [])
+
+    def test_chinese_language_movie_does_not_wait_for_subtitles(self):
+        self.plugin.chain.recognize_media.side_effect = lambda meta: SimpleNamespace(**{**vars(movie()), 'original_language': 'zh'})
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL', 20))
+        self.run_check()
+        self.feed('a.invalid', ('Dear You 2026 2160p WEB-DL 国语中字', 20))
+        self.run_check()
+        self.assertEqual(Download.calls, ['Dear You 2026 2160p WEB-DL'])
+
     def test_each_movie_gets_one_download(self):
         self.feed('a.invalid', ('Dear You 2026 2160p', 10), ('Other 2026 2160p', 10), ('Other 2026 1080p', 5))
         self.run_check()

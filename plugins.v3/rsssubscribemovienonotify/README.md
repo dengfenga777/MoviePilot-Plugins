@@ -4,6 +4,14 @@ MoviePilot plugin: 电影订阅无通知。
 
 This MoviePilot V3 plugin is based on `RssSubscribeNoNotify` and is intended for movie RSS feeds. It keeps RSS matching, subscribe, download, history, and scheduling behavior, but only processes recognized movies and suppresses notifications.
 
+## 2.5.0：没中字的电影出了中字版再补一次
+
+- 插件下载的外语片如果标题、副标题里没有中文字幕标记，就记为“无中字”。
+- 之后 RSS 出了同分辨率或更高的中字版，再下载一次，只在中字版里挑；补过一次就不再为中字下载。
+- 华语片不等中字版。
+- 这次补中字不受“每部电影最多 2 次”的限制，所以最多可能是 1080p → 2160p → 2160p 中字 三次。
+- 以前的下载记录没有中字标记，按当时下载的标题判断。
+
 ## 2.4.0：同分辨率按规则组优先级挑版本
 
 - 打开“过滤”（使用订阅规则组）后，同一部电影同分辨率的多个版本，先按“电影”规则组的优先级挑，
