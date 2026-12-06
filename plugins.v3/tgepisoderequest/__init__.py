@@ -38,8 +38,10 @@ class Job:
     # 集数 -> 已推送的种子标题
     done: Dict[int, str] = field(default_factory=dict)
     created: float = field(default_factory=time.time)
-    # 一次求多季时几季共用：本批已占用的免费额度和积分，避免每季单独检查都放行
+    # 一次求多季时几季共用：停止口令靠它找到还没处理的季
     batch: Optional[Dict[str, Any]] = None
+    # 求片时预占的积分 / 免费额度记录 ID（见 __check_credits），没下载成功要释放
+    hold_id: str = ""
 
 
 class TgEpisodeRequest(_PluginBase):
@@ -50,7 +52,7 @@ class TgEpisodeRequest(_PluginBase):
     # 插件图标
     plugin_icon = "Telegram_A.png"
     # 插件版本
-    plugin_version = "1.6.2"
+    plugin_version = "1.7.0"
     # 插件作者
     plugin_author = "misaya"
     # 作者主页
@@ -77,6 +79,10 @@ class TgEpisodeRequest(_PluginBase):
     _jobs_lock = threading.Lock()
     _bot_username: str = ""
     _data_lock = threading.Lock()
+    # 扣费（入库结算和失败重试）串行执行，避免同一笔重复扣
+    _charge_lock = threading.Lock()
+    # 扣费失败的记录最多重试多少天
+    DUE_RETRY_DAYS = 30
 
     # 配置
     _enabled: bool = False
@@ -399,6 +405,8 @@ class TgEpisodeRequest(_PluginBase):
             bot.edit(job.chat_id, job.message_id, f"⏹ 已停止：{job.req.describe()}")
             self.__expire_job(job)
             self.__record(job, "已停止")
+            if not job.done:
+                self.__release_hold(job)
         if not left and not waiting:
             if not quiet:  # 群里随口说「停止」时没东西可停就不打扰
                 self.__reply(bot, chat_id, "现在没有可以停止的求片（已推送的下载不会撤回）", reply_to)
@@ -436,7 +444,7 @@ class TgEpisodeRequest(_PluginBase):
         self.__reply(bot, chat_id, f"📚 识别到：TMDB {req.tmdbid} 共 {len(seasons)} 季"
                                    f"（{', '.join(f'S{n:02d}' for n in seasons)}），逐季处理…{note}", reply_to)
         user = msg.get("from") or {}
-        batch: Dict[str, Any] = {"free_used": 0, "committed": 0.0, "stopped": False,
+        batch: Dict[str, Any] = {"stopped": False,
                                  "user_id": user.get("id", 0), "chat_id": chat_id, "pending": list(seasons)}
         self._batches.append(batch)
         try:
@@ -492,11 +500,13 @@ class TgEpisodeRequest(_PluginBase):
             logger.error(f"TG群组智能补集：搜索 {req.describe()} 失败：{e}", exc_info=True)
             bot.edit(job.chat_id, job.message_id, f"❌ 搜索失败：{html.escape(str(e))}")
             self.__expire_job(job)
+            self.__release_hold(job)
             return
         if not results:
             bot.edit(job.chat_id, job.message_id, f"😢 {req.describe()} 没搜到任何资源")
             self.__expire_job(job)
             self.__record(job, "没搜到资源")
+            self.__release_hold(job)
             return
 
         media = results[0].media_info
@@ -513,6 +523,9 @@ class TgEpisodeRequest(_PluginBase):
         if self._auto_download:
             note = self.__download_all(job)
         self.__render(bot, jid, "\n".join(n for n in (lib_note, note) if n))
+        if not job.done and not any(job.choices.values()):
+            # 没有可下载的候选，也不会再有按钮可点
+            self.__release_hold(job)
 
     def __check_library(self, job: Job) -> Tuple[str, str]:
         """求片 / 缺集先查媒体库：全在库里返回 (回复, "")；部分在库里只留缺的集，返回 ("", 说明)。
@@ -725,6 +738,8 @@ class TgEpisodeRequest(_PluginBase):
             bot.edit(job.chat_id, job.message_id, f"已取消：{job.req.describe()}")
             self.__expire_job(job)
             self.__record(job, "已取消")
+            if not job.done:
+                self.__release_hold(job)
 
     # ---------------- 自动删除群消息 ----------------
 
@@ -781,6 +796,10 @@ class TgEpisodeRequest(_PluginBase):
                     self.__poll_arrivals()
                 except Exception as e:
                     logger.warning(f"TG群组智能补集：检查入库记录出错：{e}")
+                try:
+                    self.__retry_dues()
+                except Exception as e:
+                    logger.warning(f"TG群组智能补集：重试扣费出错：{e}")
 
     # ---------------- PMS 积分 ----------------
 
@@ -804,70 +823,177 @@ class TgEpisodeRequest(_PluginBase):
     def __usage(self) -> Usage:
         return Usage(self.get_data("pms_usage"))
 
+    # 预占记录（pms_holds）：求片通过检查时写入，占住一次免费额度或一份积分，
+    # 入库结算成功后删除；没下载成功就释放。这样还没入库的求片也计入占用，
+    # 不会出现连发多部、每部都按当前余额放行、入库时扣不到的情况。
+    # 扣费失败的记录（pms_dues）：留着定时重试，重试期间预占不释放。
+
+    def __live_holds(self) -> Dict[str, Dict]:
+        """调用方需持有 _data_lock。没关联下载的预占按任务有效期过期，已下载的按入库等待天数过期。"""
+        now = time.time()
+        dues = self.get_data("pms_dues") or {}
+        live = {}
+        for hid, h in (self.get_data("pms_holds") or {}).items():
+            if not isinstance(h, dict):
+                continue
+            ttl = (self._pending_days * 86400) if h.get("hashes") else (self.JOB_TTL + 600)
+            due_key = f"{h.get('user_id')}:{h.get('key')}"
+            if due_key in dues or now - float(h.get("created") or 0) < ttl:
+                live[hid] = h
+        return live
+
+    def __user_holds(self, holds: Dict[str, Dict], uid: int) -> List[Dict]:
+        return [h for h in holds.values() if h.get("user_id") == uid]
+
+    def __release_hold(self, job: Job):
+        """求片没有推送任何下载（没搜到、失败、取消）时释放预占。"""
+        if not job.hold_id:
+            return
+        with self._data_lock:
+            holds = self.__live_holds()
+            if holds.pop(job.hold_id, None) is not None:
+                self.save_data("pms_holds", holds)
+        job.hold_id = ""
+
+    def __drop_holds(self, uid: int, key: str):
+        """调用方需持有 _data_lock：结算完成后删掉这个人这一条目的所有预占。"""
+        holds = self.__live_holds()
+        left = {hid: h for hid, h in holds.items() if not (h.get("user_id") == uid and h.get("key") == key)}
+        if len(left) != len(holds):
+            self.save_data("pms_holds", left)
+
     def __check_credits(self, job: Job) -> Optional[str]:
-        """求片前检查：有免费额度或积分够就放行，否则返回拒绝理由。真正扣费在入库后。"""
+        """求片前检查并预占：有免费额度或积分够就放行，否则返回拒绝理由。真正扣费在入库后。"""
         if not self.__billable(job):
             return None
         req = job.req
         kind, price, quota = self.__price(req.is_movie)
-        usage = self.__usage()
-        if price <= 0 or usage.is_paid(job.user_id, charge_key(req.tmdbid, req.is_movie, req.season)):
-            return None
-        batch = job.batch if job.batch is not None else {"free_used": 0, "committed": 0.0}
-        if usage.left(job.user_id, kind, quota) > batch["free_used"]:
-            batch["free_used"] += 1
-            return None
-        try:
-            balance = PmsClient(self._pms_url, self._pms_token).balance(job.user_id)
-        except PmsUserNotFound:
-            return "❌ 你还没有在 PMS 绑定账号，绑定后才能求片"
-        except PmsError as e:
-            logger.error(f"TG群组智能补集：查询积分失败：{e}")
-            return "❌ 积分系统暂时连不上，稍后再试"
-        if balance < batch["committed"] + price:
-            if batch["committed"]:
-                return (f"❌ 积分不足：前面几季入库后共需 {batch['committed']:g} 积分，"
-                        f"再求这一季还要 {price:g}，你当前 {balance:g}")
-            return (f"❌ 积分不足：本月免费的{self.__kind_name(kind)}额度已用完，"
-                    f"求{self.__kind_name(kind)}需要 {price:g} 积分，你当前 {balance:g}")
-        batch["committed"] += price
+        key = charge_key(req.tmdbid, req.is_movie, req.season)
+        with self._data_lock:
+            usage = self.__usage()
+            if price <= 0 or usage.is_paid(job.user_id, key):
+                return None
+            holds = self.__live_holds()
+            mine = self.__user_holds(holds, job.user_id)
+            same = next((hid for hid, h in holds.items()
+                         if h.get("user_id") == job.user_id and h.get("key") == key), None)
+            if same:
+                # 同一部电影 / 同一季已经占过（还没入库），只收一次
+                return None
+            free_held = sum(1 for h in mine if h.get("kind") == kind and h.get("free"))
+            hold = {"user_id": job.user_id, "key": key, "kind": kind, "price": price,
+                    "created": time.time(), "hashes": []}
+            if usage.left(job.user_id, kind, quota) > free_held:
+                hold["free"] = True
+            else:
+                committed = sum(float(h.get("price") or 0) for h in mine if not h.get("free"))
+                try:
+                    balance = PmsClient(self._pms_url, self._pms_token).balance(job.user_id)
+                except PmsUserNotFound:
+                    return "❌ 你还没有在 PMS 绑定账号，绑定后才能求片"
+                except PmsError as e:
+                    logger.error(f"TG群组智能补集：查询积分失败：{e}")
+                    return "❌ 积分系统暂时连不上，稍后再试"
+                if balance < committed + price:
+                    if committed:
+                        return (f"❌ 积分不足：前面的求片入库后共需 {committed:g} 积分，"
+                                f"再求这个还要 {price:g}，你当前 {balance:g}")
+                    return (f"❌ 积分不足：本月免费的{self.__kind_name(kind)}额度已用完，"
+                            f"求{self.__kind_name(kind)}需要 {price:g} 积分，你当前 {balance:g}")
+                hold["free"] = False
+            hid = secrets.token_hex(6)
+            holds[hid] = hold
+            self.save_data("pms_holds", holds)
+        job.hold_id = hid
         return None
 
     def __settle(self, rec: Dict) -> str:
-        """入库后结算一次：先用免费额度，用完扣 PMS 积分。返回附在提醒里的说明。"""
+        """入库后结算一次：先用免费额度，用完扣 PMS 积分。扣费失败记下来定时重试。返回附在提醒里的说明。"""
         if not rec.get("billable") or rec.get("settled"):
             return ""
         uid = rec["user_id"]
         key = charge_key(rec["tmdbid"], rec["is_movie"], rec.get("season"))
         kind, price, quota = self.__price(rec["is_movie"])
         name = self.__kind_name(kind)
-        with self._data_lock:
-            usage = self.__usage()
-            if price <= 0 or usage.is_paid(uid, key):
-                rec["settled"] = True
-                return ""
-            if usage.left(uid, kind, quota) > 0:
-                usage.consume(uid, kind)
-                usage.mark_paid(uid, key)
-                self.save_data("pms_usage", usage.to_dict())
-                rec["settled"] = True
-                return f"（使用本月免费{name}额度，还剩 {usage.left(uid, kind, quota)} 次）"
-        reason = f"求片 {rec.get('title') or ''} {rec.get('label') or ''}".strip()
-        try:
-            res = PmsClient(self._pms_url, self._pms_token).charge(uid, price, f"mp:{uid}:{key}", reason)
-        except PmsInsufficient as e:
+        with self._charge_lock:
+            with self._data_lock:
+                usage = self.__usage()
+                dues = self.get_data("pms_dues") or {}
+                if price <= 0 or usage.is_paid(uid, key) or f"{uid}:{key}" in dues:
+                    rec["settled"] = True
+                    return ""
+                if usage.left(uid, kind, quota) > 0:
+                    usage.consume(uid, kind)
+                    usage.mark_paid(uid, key)
+                    self.save_data("pms_usage", usage.to_dict())
+                    self.__drop_holds(uid, key)
+                    rec["settled"] = True
+                    return f"（使用本月免费{name}额度，还剩 {usage.left(uid, kind, quota)} 次）"
+            reason = f"求片 {rec.get('title') or ''} {rec.get('label') or ''}".strip()
+            due = {"user_id": uid, "user_name": rec.get("user_name"), "key": key, "price": price,
+                   "reason": reason, "created": time.time(), "attempts": 0}
+            ok, res, error = self.__charge(due)
             rec["settled"] = True
-            logger.warning(f"TG群组智能补集：{rec['user_name']} 入库扣费失败（积分不足）：{e}")
-            return f"（积分不足，{price:g} 积分没能扣除）"
+            if ok:
+                return f"（扣除 {price:g} 积分，余额 {res.get('balance', 0):g}）"
+            with self._data_lock:
+                dues = self.get_data("pms_dues") or {}
+                due.update(attempts=1, last_try=time.time(), error=str(error))
+                dues[f"{uid}:{key}"] = due
+                self.save_data("pms_dues", dues)
+        if isinstance(error, PmsInsufficient):
+            logger.warning(f"TG群组智能补集：{rec['user_name']} 入库扣费失败（积分不足），之后自动重试：{error}")
+            return f"（积分不足，{price:g} 积分暂未扣除，充值后会自动补扣）"
+        logger.error(f"TG群组智能补集：{rec['user_name']} 入库扣费失败，之后自动重试：{error}")
+        return "（积分暂未扣除，稍后自动重试）"
+
+    def __charge(self, due: Dict) -> Tuple[bool, Dict, Optional[Exception]]:
+        """调用方需持有 _charge_lock。按固定 ref 扣费（PMS 同一 ref 只扣一次），成功后记为已付并释放预占。"""
+        uid, key = due["user_id"], due["key"]
+        try:
+            res = PmsClient(self._pms_url, self._pms_token).charge(uid, due["price"], f"mp:{uid}:{key}",
+                                                                   due.get("reason") or "")
         except PmsError as e:
-            logger.error(f"TG群组智能补集：{rec['user_name']} 入库扣费失败：{e}")
-            return "（积分暂未扣除，下一集入库时会重试）" if not rec["is_movie"] else "（积分暂未扣除）"
-        rec["settled"] = True
+            return False, {}, e
         with self._data_lock:
             usage = self.__usage()
             usage.mark_paid(uid, key)
             self.save_data("pms_usage", usage.to_dict())
-        return f"（扣除 {price:g} 积分，余额 {res.get('balance', 0):g}）"
+            self.__drop_holds(uid, key)
+        return True, res or {}, None
+
+    def __retry_dues(self):
+        """定时重试扣费失败的记录；超过 DUE_RETRY_DAYS 天放弃并释放预占。"""
+        if not (self._pms_enabled and self._pms_url and self._pms_token):
+            return
+        with self._charge_lock:
+            with self._data_lock:
+                dues = dict(self.get_data("pms_dues") or {})
+            for due_key, due in dues.items():
+                if time.time() - float(due.get("created") or 0) > self.DUE_RETRY_DAYS * 86400:
+                    logger.warning(f"TG群组智能补集：{due.get('user_name')} 的 {due.get('key')} "
+                                   f"{self.DUE_RETRY_DAYS} 天仍未扣费成功，放弃：{due.get('error')}")
+                    result = "drop"
+                else:
+                    ok, res, error = self.__charge(due)
+                    if ok:
+                        logger.info(f"TG群组智能补集：{due.get('user_name')} 补扣 {due['price']:g} 积分成功"
+                                    f"（{due.get('reason')}），余额 {res.get('balance', 0):g}")
+                        result = "drop"
+                    else:
+                        result = str(error)
+                with self._data_lock:
+                    cur = self.get_data("pms_dues") or {}
+                    if due_key not in cur:
+                        continue
+                    if result == "drop":
+                        cur.pop(due_key)
+                        self.save_data("pms_dues", cur)
+                        self.__drop_holds(due["user_id"], due["key"])
+                    else:
+                        cur[due_key].update(attempts=int(cur[due_key].get("attempts") or 0) + 1,
+                                            last_try=time.time(), error=result)
+                        self.save_data("pms_dues", cur)
 
     # ---------------- 入库提醒 ----------------
 
@@ -886,6 +1012,13 @@ class TgEpisodeRequest(_PluginBase):
                 "billable": self.__billable(job), "settled": False, "created": time.time(),
             }
             self.save_data("arrivals", arrivals)
+            if job.hold_id:
+                # 预占关联到下载后按入库等待天数保留，不再按求片任务有效期过期
+                holds = self.__live_holds()
+                hold = holds.get(job.hold_id)
+                if hold is not None and download_hash.lower() not in hold["hashes"]:
+                    hold["hashes"].append(download_hash.lower())
+                    self.save_data("pms_holds", holds)
 
     def __live_arrivals(self) -> Dict[str, Dict]:
         ttl = self._pending_days * 86400
