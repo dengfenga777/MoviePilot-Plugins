@@ -205,6 +205,34 @@ def is_variant(name):
     return _VARIANT.search(str(name or '')) is not None
 
 
+# MoviePilot v3.3.1 起自带内容变体识别（加更、纯享、抢鲜、番外、特辑等，可在设置里补充识别词），由插件启动时注入。
+# Uncut（未删减）也算变体，但剧集的未删减版就是正片，保留。
+KEEP_VARIANTS = {'uncut'}
+_host_variant = None
+
+
+def set_host_variant(matcher):
+    """注入宿主的内容变体识别：传入 name -> 标签（正片为空）的函数；None 表示只用本插件规则。"""
+    global _host_variant
+    _host_variant = matcher
+
+
+def is_host_variant(label):
+    return bool(label) and str(label).strip().lower() not in KEEP_VARIANTS
+
+
+def is_variant_file(name):
+    """种子里的文件是否衍生版。宿主识别只看文件名本身，目录名（如“全40集+番外”）不算。"""
+    if is_variant(name):
+        return True
+    if _host_variant is None:
+        return False
+    try:
+        return is_host_variant(_host_variant(PurePosixPath(str(name or '').replace('\\', '/')).name))
+    except Exception:
+        return False
+
+
 # 站点在发布名后的方括号或副标题里写中文名，如“-CHDWEB[韩剧：代考风暴 第一季 第1-2集 /代考生(港)/대리수능 | ...]”。
 # 英文名拼错或 TMDB 无英文名时，用它再识别一次。
 _CN_PREFIX = re.compile(r'^[^：:\s\[\]/|]{1,6}[：:]\s*')
@@ -473,7 +501,7 @@ def select_files(files, season, selected):
         if path.is_absolute() or '..' in path.parts:
             raise UnsafeSelection('文件路径异常')
         suffix = path.suffix.lower()
-        if suffix not in VIDEO | SUBTITLES or is_special(name) or is_variant(name) or re.search(r'(?i)(?:^|[/ ._-])(?:sample|trailer)(?:[/ ._-]|$)', name):
+        if suffix not in VIDEO | SUBTITLES or is_special(name) or is_variant_file(name) or re.search(r'(?i)(?:^|[/ ._-])(?:sample|trailer)(?:[/ ._-]|$)', name):
             disabled.append(file_id)
             continue
         file_season, episodes = (file_scope if suffix in VIDEO else subtitle_scope)(name, season)

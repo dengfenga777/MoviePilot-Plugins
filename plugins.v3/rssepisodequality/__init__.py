@@ -25,8 +25,16 @@ from app.plugins import _PluginBase
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
-                     TARGETS, meets_target, site_score, is_special, is_variant, chinese_names)
+                     TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
+                     is_variant_file, is_host_variant, set_host_variant)
 from .adapters import query_library, submit_selected, TORRENT_EXISTS
+
+try:
+    # MoviePilot v3.3.1+：内容变体识别（含用户在设置里补充的识别词）；旧版没有，只用插件自己的规则
+    from app.domain.meta.variant import ContentVariantMatcher
+    set_host_variant(lambda name: ContentVariantMatcher().match(title=name))
+except Exception:
+    set_host_variant(None)
 
 lock = Lock()
 
@@ -164,7 +172,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.11"
+    plugin_version = "1.5.13"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1178,7 +1186,7 @@ class RssEpisodeQuality(_PluginBase):
         torrent = Torrent.from_string(content)
         season_episodes = {}
         for file in torrent.files:
-            if Path(file.name).suffix.lower() not in VIDEO or is_special(file.name) or is_variant(file.name):
+            if Path(file.name).suffix.lower() not in VIDEO or is_special(file.name) or is_variant_file(file.name):
                 continue
             season, episodes = file_scope(file.name, default_season)
             if season is None or not episodes:
@@ -1391,6 +1399,13 @@ class RssEpisodeQuality(_PluginBase):
                 if not meta.name:
                     logger.warning(f"{title} 未识别到有效数据")
                     self.__remember_skip(skip_cache, rss_key, "未识别到有效数据", 24)
+                    continue
+                # MoviePilot v3.3.1+ 认出的衍生内容（抢鲜、番外、特辑等）。只看单集标题：
+                # 整季包标题里的“全40集+番外”是附带内容，包里的衍生文件选集时会单独排除。
+                variant = getattr(meta, "content_variant", None)
+                if is_host_variant(variant) and len(meta.episode_list or []) == 1:
+                    logger.info(f"{title} - MoviePilot 识别为衍生内容（{variant}），与正片同集号，跳过")
+                    self.__remember_skip(skip_cache, rss_key, "衍生版", 24)
                     continue
                 mediainfo: MediaInfo = self.chain.recognize_media(meta=meta)
                 if not mediainfo:
