@@ -213,6 +213,15 @@ class PickTest(unittest.TestCase):
         self.assertEqual([c.torrent_info.title for c in pick(rs, 2, 5, allow_pack=False)],
                          ["S02E05", "S02E01-E08"])
 
+    def test_skips_content_variants(self):
+        main = ctx("Show.S04E03.1080p", 4, 3, seeders=5)
+        pure = ctx("Show.S04E03.Pure.2160p", 4, 3, seeders=50, pri=9)
+        pure.meta_info.content_variant = "Pure"
+        uncut = ctx("Show.S04E03.Uncut.1080p", 4, 3, seeders=20)
+        uncut.meta_info.content_variant = "Uncut"
+        self.assertEqual(pick([pure, main, uncut], 4, 3), [uncut, main])  # 纯享版不要，未删减照常
+        self.assertEqual(pick([pure], 4, None), [])                        # 整季请求也不要衍生内容
+
     def test_quality_beats_kind(self):
         rs = [ctx("ep 1080p", 1, 5, seeders=50), ctx("pack 2160p", 1, seeders=50, pri=90)]
         self.assertEqual(self.titles(pick(rs, 1, 5)), ["pack 2160p", "ep 1080p"])

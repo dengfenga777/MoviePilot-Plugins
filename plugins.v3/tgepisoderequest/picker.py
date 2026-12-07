@@ -27,6 +27,17 @@ def season_of(ctx: Any) -> Optional[int]:
     return getattr(getattr(ctx, "meta_info", None), "begin_season", None)
 
 
+# MoviePilot v3.3.1 起识别结果带 content_variant：加更、纯享、抢鲜、花絮、番外等衍生内容会标出来，正片为空。
+# 综艺的纯享版、加更版和正片集号相同，不能当正片下。旧版 MoviePilot 没有这个字段，取不到就当正片。
+# Uncut（未删减）也会被标成变体，但电视剧、电影的未删减版本身就是正片，保留。
+_KEEP_VARIANTS = {"uncut"}
+
+
+def is_variant(ctx: Any) -> bool:
+    variant = getattr(getattr(ctx, "meta_info", None), "content_variant", None)
+    return bool(variant) and str(variant).strip().lower() not in _KEEP_VARIANTS
+
+
 def covers(ctx: Any, episode: int) -> bool:
     eps = episodes_of(ctx)
     return eps is None or episode in eps
@@ -74,10 +85,12 @@ def pick(results: List[Any], season: Optional[int], episode: Optional[int],
     4. 做种多的优先（按档）
     5. 单集 > 多集包 > 整季包（包只勾选需要的集，差别不大，放最后）
     6. 做种数、MoviePilot 原始顺序兜底
-    是否免费不参与排序。
+    是否免费不参与排序。加更、纯享等衍生内容直接不要。
     """
     scored = []
     for idx, ctx in enumerate(results):
+        if is_variant(ctx):
+            continue
         torrent = getattr(ctx, "torrent_info", None)
         seeders = getattr(torrent, "seeders", 0) or 0
         if seeders < min_seeders:

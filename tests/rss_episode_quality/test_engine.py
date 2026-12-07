@@ -205,6 +205,18 @@ class SelectionTests(unittest.TestCase):
             self.assertTrue(e.is_variant(name),name)
         for name in ('Natural High S04E03 2026 2160p TX WEB-DL','Show S01E19 2160p 60Fps MAXPLUS HDRVivid','幕后之王 S01E03 1080p','Purely S01E02 1080p'):
             self.assertFalse(e.is_variant(name),name)
+    def test_host_variant_only_checks_file_name(self):
+        labels={'第3期抢鲜版.mp4':'Preview','番外1.mkv':'Extra','某剧.S01E03.Uncut.mkv':'Uncut'}
+        e.set_host_variant(lambda name: labels.get(name,''))
+        self.addCleanup(e.set_host_variant,None)
+        self.assertTrue(e.is_variant_file('节目/第3期抢鲜版.mp4'))
+        self.assertTrue(e.is_variant_file('某剧.全40集+番外/番外1.mkv'))
+        self.assertFalse(e.is_variant_file('某剧.全40集+番外/某剧.S01E03.mkv'))  # 目录名不算
+        self.assertFalse(e.is_variant_file('某剧.S01E03.Uncut.mkv'))             # 未删减是正片
+        enabled,disabled=e.select_files(self.files(['某剧/番外1.mkv','某剧/某剧.S01E03.mkv']),1,{3})
+        self.assertEqual((enabled,disabled),([1],[0]))
+        e.set_host_variant(lambda name: 1/0)                                       # 宿主识别出错不影响选集
+        self.assertFalse(e.is_variant_file('某剧.S01E03.mkv'))
     def test_chinese_names(self):
         self.assertEqual(e.chinese_names('The Subtitute S01 1080p Disney+ WEB-DL-CHDWEB[韩剧：代考风暴 第一季 第1-2集 /代考生(港)/대리수능 | 类型:惊悚/犯罪 | 主演:裴贤圣]'),['代考风暴','代考生'])
         self.assertEqual(e.chinese_names('[TV Series/剧集(合集）]Dual Stars S01 1080p-HDSWEB[顶峰 全06集 [内封简繁英多国软字幕]][1.77 GB]'),['顶峰'])

@@ -70,7 +70,7 @@ ns={'_PluginBase':Base,'Optional':Optional,'Any':Any,'Dict':Dict,'List':List,'Tu
     'MediaServerHelper':MediaHelper,'DownloaderHelper':DownloadHelper,
     'query_library':Mock(),'Library':engine.Library,'UncertainLibrary':engine.UncertainLibrary,
     'UnsafeSelection':engine.UnsafeSelection,'decide':engine.decide,'quality':engine.quality,'rank':engine.rank,'TARGETS':engine.TARGETS,'meets_target':engine.meets_target,'site_score':engine.site_score,
-    'file_scope':engine.file_scope,'TORRENT_EXISTS':'种子任务已存在，保留现有任务；请检查其选集和暂停状态','is_special':engine.is_special,'is_variant':engine.is_variant,'chinese_names':engine.chinese_names,'VIDEO':engine.VIDEO,'MetaInfo':Meta,
+    'file_scope':engine.file_scope,'TORRENT_EXISTS':'种子任务已存在，保留现有任务；请检查其选集和暂停状态','is_special':engine.is_special,'is_variant':engine.is_variant,'is_variant_file':engine.is_variant_file,'is_host_variant':engine.is_host_variant,'chinese_names':engine.chinese_names,'VIDEO':engine.VIDEO,'MetaInfo':Meta,
     'Context':SimpleNamespace,'TorrentInfo':TorrentInfo,'MediaInfo':SimpleNamespace,
     'SystemConfigKey':SimpleNamespace(SubscribeFilterRuleGroups='rules'),
     'RuleHelper':object,'SilentDownloadChain':Download,'SilentSubscribeChain':Subscribe,
@@ -690,6 +690,23 @@ class PluginTests(unittest.TestCase):
         self.feed('Show.S01E12.Pure.2160p.WEB-DL','Show.S01E11.2160p.WEB-DL')
         self.run_check()
         self.assertEqual([c['episodes'] for c in Download.calls],[{11}])
+    def test_moviepilot_content_variant_skips_single_episode_only(self):
+        # MoviePilot v3.3.1 标出的衍生内容（插件自己的规则认不出“抢鲜”）：单集跳过；
+        # 整季包标题带“番外”只是附带内容，照常只下缺集；Uncut 是正片
+        ns['query_library'].return_value=self.library(10)
+        labels={'Show.S01E12.抢鲜版.2160p.WEB-DL':'Preview','Show.S01E01-E12.全12集+番外.2160p.WEB-DL':'Extra',
+                'Show.S01E11.Uncut.2160p.WEB-DL':'Uncut'}
+        class VariantMeta(Meta):
+            def __init__(self,title=None,**kw):
+                Meta.__init__(self,title,**kw); self.content_variant=labels.get(title)
+        with patch.dict(ns,{'MetaInfo':VariantMeta}):
+            self.feed('Show.S01E12.抢鲜版.2160p.WEB-DL','Show.S01E11.Uncut.2160p.WEB-DL')
+            self.run_check()
+            self.assertEqual([c['episodes'] for c in Download.calls],[{11}])
+            Download.calls=[]; self.plugin.data={}
+            self.feed('Show.S01E01-E12.全12集+番外.2160p.WEB-DL')
+            self.run_check()
+            self.assertEqual([c['episodes'] for c in Download.calls],[{11,12}])
     def test_special_episode_title_is_skipped(self):
         ns['query_library'].return_value=self.library(10)
         class SpecialMeta(Meta):
