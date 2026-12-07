@@ -34,7 +34,7 @@ class QbLowSpaceCleanup(_PluginBase):
     # 插件图标
     plugin_icon = "delete.jpg"
     # 插件版本
-    plugin_version = "1.0.0"
+    plugin_version = "1.0.1"
     # 插件作者
     plugin_author = "misaya"
     # 作者主页
@@ -493,9 +493,27 @@ class QbLowSpaceCleanup(_PluginBase):
         min_seed_seconds = int(self.__to_float(self._min_seed_hours, 0) * 3600)
         exclude_tags = set(self.__split_tags(self._exclude_tags))
 
+        # 路径互相包含的任务也共用文件：整季包（.../剧名.S01）和同目录的单集种子（.../剧名.S01/E01.mkv）
+        # 只按完全相同的路径分组会单独删掉单集文件，留下文件残缺、qB 却仍显示做种的整季包
+        keys = {item["content_key"] for item in torrents}
+        parent: Dict[str, str] = {key: key for key in keys}
+
+        def find(key: str) -> str:
+            while parent[key] != key:
+                parent[key] = parent[parent[key]]
+                key = parent[key]
+            return key
+
+        for key in keys:
+            up = os.path.dirname(key)
+            while up and up != os.path.dirname(up):
+                if up in keys:
+                    parent[find(key)] = find(up)
+                up = os.path.dirname(up)
+
         grouped: Dict[str, List[dict]] = {}
         for item in torrents:
-            grouped.setdefault(item["content_key"], []).append(item)
+            grouped.setdefault(find(item["content_key"]), []).append(item)
 
         groups = []
         for key, items in grouped.items():
