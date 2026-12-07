@@ -792,6 +792,96 @@ class BillingTest(unittest.TestCase):
         self.p.on_transfer_complete(arrived(eps=[5]))
         self.assertEqual(self.pms.charges, [])
 
+    def test_pending_requests_reserve_credits(self):
+        # 还没入库的求片也占积分：余额 50、每季 20，第三季要等前两季结算
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 123 S01E05 缺")
+        self.handle("tmdb 124 S01E05 缺")
+        self.handle("tmdb 125 S01E05 缺")
+        self.assertEqual(len(calls.search), 2)
+        self.assertIn("前面的求片入库后共需 40 积分", self.bot.edits[-1][0])
+        # 同一季再求不重复占用
+        self.handle("tmdb 123 S01E06 缺")
+        self.assertEqual(len(calls.search), 3)
+
+    def test_pending_free_quota_reserved(self):
+        # 免费额度 1 部：第一部还没入库时，第二部不能再用这次额度
+        calls.results = [ctx("Movie A 2160p", None, seeders=30)]
+        self.handle("tmdb movie 550 求", uid=2)
+        self.handle("tmdb movie 551 求", uid=2)
+        self.assertEqual(len(calls.search), 1)
+        self.assertIn("积分不足", self.bot.edits[-1][0])
+
+    def test_no_results_releases_hold(self):
+        calls.results = []
+        self.handle("tmdb 123 S01E05 缺")
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 124 S01E05 缺")
+        self.handle("tmdb 125 S01E05 缺")
+        self.assertEqual(len(calls.search), 3)
+        self.assertEqual(len(calls.download), 2)
+
+    def test_cancel_releases_hold(self):
+        self.p._auto_download = False
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 123 S01E05 缺")
+        jid = next(iter(self.p._jobs))
+        self.p._TgEpisodeRequest__on_callback(self.bot, {"id": "q", "data": f"x|{jid}", "from": {"id": 1}})
+        self.assertEqual(self.p.get_data("pms_holds"), {})
+
+    def test_failed_charge_is_kept_and_retried(self):
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 123 S01E05 缺")
+        real_charge = self.pms.charge
+
+        def down(*a, **k):
+            raise billing.PmsError("连接 PMS 失败")
+        self.pms.charge = down
+        self.p.on_transfer_complete(arrived(eps=[5]))
+        self.assertIn("稍后自动重试", self.bot.sent[-1][0])
+        self.assertEqual(list(self.p.get_data("pms_dues")), ["1:tv:123:s1"])
+        self.assertEqual(self.p.get_data("arrivals"), {})            # 入库记录结束了，扣费记录还在
+        # 没扣成的积分仍然占着
+        self.handle("tmdb 124 S01E05 缺")
+        self.handle("tmdb 125 S01E05 缺")
+        self.assertEqual(len(calls.search), 2)
+        self.p._TgEpisodeRequest__retry_dues()                        # 还连不上：继续留着
+        self.assertEqual(self.p.get_data("pms_dues")["1:tv:123:s1"]["attempts"], 2)
+        self.pms.charge = real_charge
+        self.p._TgEpisodeRequest__retry_dues()
+        self.assertEqual(self.pms.charges, [(1, 20, "mp:1:tv:123:s1")])
+        self.assertEqual(self.p.get_data("pms_dues"), {})
+        self.p._TgEpisodeRequest__retry_dues()
+        self.assertEqual(len(self.pms.charges), 1)
+        # 同一季已付过，再求不收费
+        self.handle("tmdb 123 S01E07 缺")
+        self.p.on_transfer_complete(arrived(eps=[7]))
+        self.assertEqual(len(self.pms.charges), 1)
+
+    def test_insufficient_at_settle_charged_after_topup(self):
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 123 S01E05 缺")
+        self.pms.balances[1] = 5                                      # 积分在别处花掉了
+        self.p.on_transfer_complete(arrived(eps=[5]))
+        self.assertIn("充值后会自动补扣", self.bot.sent[-1][0])
+        self.p._TgEpisodeRequest__retry_dues()
+        self.assertEqual(self.pms.charges, [])
+        self.pms.balances[1] = 50
+        self.p._TgEpisodeRequest__retry_dues()
+        self.assertEqual(self.pms.charges, [(1, 20, "mp:1:tv:123:s1")])
+        self.assertEqual(self.p.get_data("pms_holds"), {})
+
+    def test_expired_dues_are_dropped(self):
+        calls.results = [ctx("S01E05", 1, 5)]
+        self.handle("tmdb 123 S01E05 缺")
+        self.pms.balances[1] = 0
+        self.p.on_transfer_complete(arrived(eps=[5]))
+        dues = self.p.get_data("pms_dues")
+        dues["1:tv:123:s1"]["created"] -= 31 * 86400
+        self.p._TgEpisodeRequest__retry_dues()
+        self.assertEqual(self.p.get_data("pms_dues"), {})
+        self.assertEqual(self.p.get_data("pms_holds"), {})
+
     def test_unbound_user_rejected(self):
         calls.results = [ctx("S01E05", 1, 5)]
         self.handle("tmdb 123 S01E05 缺", uid=3)
