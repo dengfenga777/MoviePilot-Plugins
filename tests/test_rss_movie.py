@@ -297,6 +297,42 @@ class MovieTests(unittest.TestCase):
         self.assertEqual(plugin_module.mask_url('https://a/rss?passkey=abc&rows=10&rsskey=x'),
                          'https://a/rss?passkey=***&rows=10&rsskey=***')
 
+    def test_extract_rss_metadata_and_silent_durable_notification(self):
+        # 整页 HTML / 豆瓣简介不作为副标题，避免污染识别和中字判断
+        sub, labels = plugin_module.extract_rss_metadata({
+            'title': 'Belen 2025 2160p WEB-DL',
+            'description': '<p><img src="https://x/a.jpg"/>◎译名 我们是伯利恒 中文字幕：无</p>',
+            'labels': ['中字', '官种'],
+        })
+        self.assertIsNone(sub)
+        self.assertEqual(labels, ['中字', '官种'])
+
+        # 短副标题保留，标签参与中字判定
+        self.feeds['a.invalid'] = [{
+            'title': 'Dear You 2026 2160p WEB-DL',
+            'guid': 'a:1',
+            'size': 20,
+            'description': '<p><img src="https://x/a.jpg"/>◎译名 亲爱的你 中文简介</p>',
+            'labels': [],
+        }]
+        self.run_check()
+        self.assertFalse(self.plugin.data['movie_downloads_v1']['tmdb:1']['cnsub'])
+
+        self.feeds['a.invalid'] = [{
+            'title': 'Dear You 2026 2160p WEB-DL V2',
+            'guid': 'a:2',
+            'size': 20,
+            'subtitle': '简繁字幕',
+            'labels': ['中字'],
+        }]
+        self.run_check()
+        self.assertTrue(self.plugin.data['movie_downloads_v1']['tmdb:1']['cnsub'])
+        self.assertEqual(len(Download.calls), 2)
+
+        # MoviePilot v3.3 持久通知队列应被静默
+        chain = plugin_module.SilentDownloadChain()
+        self.assertIsNone(chain._build_download_notification(media=None))
+
 
 if __name__ == '__main__':
     unittest.main()

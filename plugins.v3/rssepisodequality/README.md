@@ -1,6 +1,12 @@
-# RSS 剧集优选 1.5.13
+# RSS 剧集优选 1.5.14
 
 追剧用的 RSS 插件：**更新快优先，画质第二，每集尽量少下**。严格按媒体库查重（支持一集多版本），整包只选缺的集，不发送系统通知。
+
+## 1.5.14：适配 MoviePilot v3.3.4+ 副标题/标签提取并修复静默下载
+
+- 复用 MoviePilot v3.3.4+ 的 `extract_rss_torrent_metadata` 提取干净的 RSS 副标题和站点标签（旧版自动回退），避免整页 HTML/MediaInfo 详情进入过滤规则、中文兜底识别和下载历史。
+- 向 `TorrentInfo` 传递 `labels` 与 `site_name`，支持动漫/电视剧规则组按站点标签（如 `CNSUB`）筛选。
+- `SilentDownloadChain` 覆写 `_build_download_notification` 返回 `None`，确保 MoviePilot v3.3 持久通知队列下仍保持静默。
 
 ## 1.5.13：借用 MoviePilot v3.3.1 的衍生内容识别
 

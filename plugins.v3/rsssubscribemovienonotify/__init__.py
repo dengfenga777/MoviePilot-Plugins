@@ -1,10 +1,12 @@
 import datetime
 import hashlib
+import html
 import re
 import traceback
 from pathlib import Path
 from threading import Lock
 from typing import Optional, Any, List, Dict, Tuple
+from urllib.parse import urlparse
 
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -23,6 +25,17 @@ from app.plugins import _PluginBase
 from app.schemas import ExistMediaInfo
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType
 
+try:
+    # MoviePilot v3.3.4+：安全提取 RSS 副标题和标签，避免整页 HTML/MediaInfo 污染识别与过滤
+    from app.application.rss import extract_rss_torrent_metadata as _mp_extract_rss_metadata
+except Exception:
+    _mp_extract_rss_metadata = None
+
+try:
+    from app.sdk.network import SitesHelper as _SitesHelper
+except Exception:
+    _SitesHelper = None
+
 lock = Lock()
 
 # 每部电影最多下载几次：第一次 + 出现更高分辨率时升级一次
@@ -30,6 +43,85 @@ MAX_DOWNLOADS_PER_MOVIE = 2
 # 已下载电影记录的保留条数
 DOWNLOAD_RECORD_LIMIT = 3000
 _SECRET_PARAM = re.compile(r"((?:passkey|apikey|api_key|token|authkey|rsskey|sign|uid|key|downhash)=)[^&\s]+", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LABEL_SPLIT_RE = re.compile(r"[,，、;|/]+")
+_RICH_DESC_MARKERS = ("<img", "<table", "<fieldset", "<iframe", "<script", "<style",
+                      "[img]", "[quote]", "mediainfo", "◎译", "◎譯", "◎片", "◎年", "unique id")
+
+
+def extract_rss_metadata(result: dict) -> Tuple[Optional[str], List[str]]:
+    """提取清洗后的 RSS 副标题和标签；优先复用 MoviePilot v3.3.4+ 内置提取器。"""
+    if _mp_extract_rss_metadata is not None:
+        try:
+            subtitle, labels = _mp_extract_rss_metadata(result)
+            return subtitle, list(labels or [])
+        except Exception:
+            pass
+    title = result.get("title")
+    title_clean = " ".join(title.split()) if isinstance(title, str) else ""
+    subtitle = None
+    for raw in (result.get("subtitle"), result.get("description")):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        lowered = raw.lower()
+        if any(marker in lowered for marker in _RICH_DESC_MARKERS):
+            continue
+        cleaned = " ".join(html.unescape(_HTML_TAG_RE.sub(" ", raw)).split())
+        if cleaned and len(cleaned) <= 200 and cleaned != title_clean:
+            subtitle = cleaned
+            break
+    labels: List[str] = []
+    seen = set()
+    for field in ("labels", "tags"):
+        raw = result.get(field)
+        items = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw else [])
+        for item in items:
+            if not item:
+                continue
+            text = html.unescape(_HTML_TAG_RE.sub(" ", str(item)))
+            for part in _LABEL_SPLIT_RE.split(text):
+                token = " ".join(part.split()).strip("[]【】()（）")
+                if not token or len(token) > 24:
+                    continue
+                key = token.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    labels.append(token)
+    return subtitle, labels
+
+
+def resolve_site_name(urls, cache: dict) -> Optional[str]:
+    """根据 RSS/种子 URL 解析已配置站点名称，结果按域名缓存。"""
+    if _SitesHelper is None:
+        return None
+    for url in urls:
+        if not url:
+            continue
+        host = (urlparse(str(url)).hostname or "").lower().strip(".")
+        if not host:
+            continue
+        if host in cache:
+            if cache[host]:
+                return cache[host]
+            continue
+        name = None
+        candidates = [host]
+        parts = host.split(".")
+        if len(parts) > 2:
+            candidates.append(".".join(parts[-2:]))
+        try:
+            helper = _SitesHelper()
+            for domain in candidates:
+                indexer = helper.get_indexer(domain)
+                if indexer and indexer.get("name"):
+                    name = indexer.get("name")
+                    break
+        except Exception:
+            name = None
+        cache[host] = name
+        if name:
+            return name
+    return None
 
 
 def mask_url(url) -> str:
@@ -112,6 +204,10 @@ class SilentDownloadChain(DownloadChain):
         super().__init__(*args, **kwargs)
         self.messagehelper = _SilentMessageHelper(self.messagehelper)
 
+    def _build_download_notification(self, *args, **kwargs):
+        logger.info("电影订阅无通知：已屏蔽下载链持久通知")
+        return None
+
     def post_message(self, *args, **kwargs):
         logger.info("电影订阅无通知：已屏蔽下载链通知")
         return None
@@ -147,7 +243,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "2.5.0"
+    plugin_version = "2.6.0"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -832,6 +928,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         filter_groups = self.systemconfig.get(SystemConfigKey.SubscribeFilterRuleGroups)
         # 1. 读完所有 RSS 源，按电影分组；RSS 源的先后顺序就是同等画质下的站点优先级
         movies: Dict[str, dict] = {}
+        site_cache: Dict[str, Optional[str]] = {}
         order = 0
         for url in self._address.splitlines():
             url = url.strip()
@@ -841,7 +938,8 @@ class RssSubscribeMovieNoNotify(_PluginBase):
             for result in self.__fetch_rss(url):
                 order += 1
                 try:
-                    candidate = self.__candidate(result, processed_keys, rulehelper, filter_groups)
+                    candidate = self.__candidate(result, processed_keys, rulehelper, filter_groups,
+                                                 feed_url=url, site_cache=site_cache)
                 except Exception as err:
                     logger.error(f'刷新RSS数据出错：{str(err)} - {traceback.format_exc()}')
                     continue
@@ -863,10 +961,11 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         # 缓存只清理一次
         self._clearflag = False
 
-    def __candidate(self, result: dict, processed_keys: set, rulehelper, filter_groups) -> Optional[dict]:
+    def __candidate(self, result: dict, processed_keys: set, rulehelper, filter_groups,
+                    feed_url: str = "", site_cache: Optional[dict] = None) -> Optional[dict]:
         """过滤并识别单条 RSS，返回可下载的电影候选。"""
         title = result.get("title")
-        description = result.get("description")
+        subtitle, labels = extract_rss_metadata(result)
         enclosure = result.get("enclosure")
         link = result.get("link")
         size = result.get("size")
@@ -875,14 +974,15 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         rss_key = self.__rss_key(result)
         if not title or not rss_key or rss_key in processed_keys or title in processed_keys:
             return None
+        match_text = " ".join(part for part in (title, subtitle, " ".join(labels)) if part)
         # 检查规则
         if self._include and not re.search(r"%s" % self._include,
-                                           f"{title} {description}", re.IGNORECASE):
-            logger.info(f"{title} - {description} 不符合包含规则")
+                                           match_text, re.IGNORECASE):
+            logger.info(f"{title} - {subtitle} 不符合包含规则")
             return None
         if self._exclude and re.search(r"%s" % self._exclude,
-                                       f"{title} {description}", re.IGNORECASE):
-            logger.info(f"{title} - {description} 不符合排除规则")
+                                       match_text, re.IGNORECASE):
+            logger.info(f"{title} - {subtitle} 不符合排除规则")
             return None
         if self._size_range:
             sizes = [float(_size) * 1024 ** 3 for _size in self._size_range.split("-")]
@@ -893,7 +993,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
                 logger.info(f"{title} - 种子大小不在指定范围")
                 return None
         # 识别媒体信息
-        meta = MetaInfo(title=title, subtitle=description)
+        meta = MetaInfo(title=title, subtitle=subtitle)
         if not meta.name:
             logger.warning(f"{title} 未识别到有效数据")
             return None
@@ -905,14 +1005,17 @@ class RssSubscribeMovieNoNotify(_PluginBase):
             logger.info(f'{title} - 识别为{mediainfo.type.value}，电影订阅无通知跳过')
             return None
         # 种子
+        site_name = resolve_site_name((feed_url, link, enclosure), site_cache if site_cache is not None else {})
         torrentinfo = TorrentInfo(
+            site_name=site_name,
             title=title,
-            description=description,
+            description=subtitle,
             enclosure=enclosure,
             page_url=link,
             size=size,
             pubdate=pubdate.strftime("%Y-%m-%d %H:%M:%S") if pubdate else None,
             site_proxy=self._proxy,
+            labels=labels,
         )
         # 过滤种子
         if self._filter:
@@ -944,7 +1047,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         return {
             "title": title, "rss_key": rss_key, "meta": meta, "mediainfo": mediainfo,
             "torrentinfo": torrentinfo, "res": resolution(title), "size": size_value,
-            "cnsub": has_cnsub(f"{title} {description or ''}"),
+            "cnsub": has_cnsub(match_text),
             # 订阅规则组里的优先级（越大越好，未开规则过滤时为 0）
             "pri": int(getattr(torrentinfo, "pri_order", 0) or 0) if self._filter else 0,
             "media_key": f"{mediainfo.media_source.value}:{mediainfo.media_id}",

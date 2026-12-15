@@ -4,6 +4,12 @@ MoviePilot plugin: 电影订阅无通知。
 
 This MoviePilot V3 plugin is based on `RssSubscribeNoNotify` and is intended for movie RSS feeds. It keeps RSS matching, subscribe, download, history, and scheduling behavior, but only processes recognized movies and suppresses notifications.
 
+## 2.6.0：适配 MoviePilot v3.3.4+ 副标题/标签提取并修复静默下载
+
+- 复用 MoviePilot v3.3.4+ 的 `extract_rss_torrent_metadata` 提取干净的 RSS 副标题和站点标签（旧版自动回退），跳过整页 HTML/MediaInfo 详情，避免污染片名识别、规则过滤和下载历史。
+- 向 `TorrentInfo` 传递 `labels` 和 `site_name`，中字判断同时检查标题、副标题和标签。
+- `SilentDownloadChain` 覆写 `_build_download_notification` 返回 `None`，修复 MoviePilot v3.3 持久通知队列绕过静默下载的问题。
+
 ## 2.5.0：没中字的电影出了中字版再补一次
 
 - 插件下载的外语片如果标题、副标题里没有中文字幕标记，就记为“无中字”。

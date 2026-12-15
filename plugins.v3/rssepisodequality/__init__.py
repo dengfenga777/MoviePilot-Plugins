@@ -1,5 +1,6 @@
 import datetime
 import hashlib
+import html
 import re
 import traceback
 import time
@@ -7,6 +8,7 @@ import json
 from pathlib import Path
 from threading import Lock
 from typing import Optional, Any, List, Dict, Tuple
+from urllib.parse import urlparse
 
 import pytz
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -36,6 +38,17 @@ try:
 except Exception:
     set_host_variant(None)
 
+try:
+    # MoviePilot v3.3.4+：安全提取 RSS 副标题和标签，避免整页 HTML/MediaInfo 污染识别与过滤
+    from app.application.rss import extract_rss_torrent_metadata as _mp_extract_rss_metadata
+except Exception:
+    _mp_extract_rss_metadata = None
+
+try:
+    from app.sdk.network import SitesHelper as _SitesHelper
+except Exception:
+    _SitesHelper = None
+
 lock = Lock()
 
 # 连续多少部剧的媒体库查询（重试用尽后）失败，就判定媒体库整体不可用并停止本轮查重
@@ -54,11 +67,94 @@ DIRECT_SKIP_HOURS = 7 * 24
 # （返回“Prevent refresh and try again after 60s”），和 Vertex 等刷流工具共用账号时要等满 60 秒再试
 RSS_RETRY_SECONDS = 61
 _SECRET_PARAM = re.compile(r"((?:passkey|apikey|api_key|token|authkey|rsskey|sign|uid|key)=)[^&\s]+", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_LABEL_SPLIT_RE = re.compile(r"[,，、;|/]+")
+_RICH_DESC_MARKERS = ("<img", "<table", "<fieldset", "<iframe", "<script", "<style",
+                      "[img]", "[quote]", "mediainfo", "◎译", "◎譯", "◎片", "◎年", "unique id")
 
 
 def mask_url(url) -> str:
     """日志里隐藏 RSS 链接中的 passkey 等凭据。"""
     return _SECRET_PARAM.sub(r"\1***", str(url or ""))
+
+
+def extract_rss_metadata(result: dict) -> Tuple[Optional[str], List[str]]:
+    """提取清洗后的 RSS 副标题和标签；优先复用 MoviePilot v3.3.4+ 内置提取器。"""
+    mp_extract = globals().get("_mp_extract_rss_metadata")
+    if mp_extract is not None:
+        try:
+            subtitle, labels = mp_extract(result)
+            return subtitle, list(labels or [])
+        except Exception:
+            pass
+    import html as _html
+    title = result.get("title")
+    title_clean = " ".join(title.split()) if isinstance(title, str) else ""
+    subtitle = None
+    for raw in (result.get("subtitle"), result.get("description")):
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        lowered = raw.lower()
+        if any(marker in lowered for marker in _RICH_DESC_MARKERS):
+            continue
+        cleaned = " ".join(_html.unescape(_HTML_TAG_RE.sub(" ", raw)).split())
+        if cleaned and len(cleaned) <= 200 and cleaned != title_clean:
+            subtitle = cleaned
+            break
+    labels: List[str] = []
+    seen = set()
+    for field in ("labels", "tags"):
+        raw = result.get(field)
+        items = raw if isinstance(raw, (list, tuple, set)) else ([raw] if raw else [])
+        for item in items:
+            if not item:
+                continue
+            text = _html.unescape(_HTML_TAG_RE.sub(" ", str(item)))
+            for part in _LABEL_SPLIT_RE.split(text):
+                token = " ".join(part.split()).strip("[]【】()（）")
+                if not token or len(token) > 24:
+                    continue
+                key = token.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    labels.append(token)
+    return subtitle, labels
+
+
+def resolve_site_name(urls, cache: dict) -> Optional[str]:
+    """根据 RSS/种子 URL 解析已配置站点名称，结果按域名缓存。"""
+    sites_helper = globals().get("_SitesHelper")
+    if sites_helper is None:
+        return None
+    from urllib.parse import urlparse as _urlparse
+    for url in urls:
+        if not url:
+            continue
+        host = (_urlparse(str(url)).hostname or "").lower().strip(".")
+        if not host:
+            continue
+        if host in cache:
+            if cache[host]:
+                return cache[host]
+            continue
+        name = None
+        candidates = [host]
+        parts = host.split(".")
+        if len(parts) > 2:
+            candidates.append(".".join(parts[-2:]))
+        try:
+            helper = sites_helper()
+            for domain in candidates:
+                indexer = helper.get_indexer(domain)
+                if indexer and indexer.get("name"):
+                    name = indexer.get("name")
+                    break
+        except Exception:
+            name = None
+        cache[host] = name
+        if name:
+            return name
+    return None
 
 
 class LibraryUnavailable(UncertainLibrary):
@@ -137,6 +233,10 @@ class SilentDownloadChain(DownloadChain):
             logger.warning(self.last_error)
             return None, None, None, "严格选集提交失败，保留暂停任务供检查"
 
+    def _build_download_notification(self, *args, **kwargs):
+        logger.info("RSS剧集优选：已屏蔽下载链持久通知")
+        return None
+
     def post_message(self, *args, **kwargs):
         logger.info("RSS剧集优选：已屏蔽下载链通知")
         return None
@@ -172,7 +272,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.13"
+    plugin_version = "1.5.14"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1343,11 +1443,12 @@ class RssEpisodeQuality(_PluginBase):
         site_keys = [line.strip() for line in self._site_priority.splitlines() if line.strip()]
         chase_target = TARGETS.get(self._target_quality, TARGETS["2160p"]) if self._mode == "chase" else None
         site_labels = {}
+        site_name_cache: Dict[str, Optional[str]] = {}
         seen_feed_keys = set()
         for feed_index, feed_url, result in feed_results:
             try:
                 title = result.get("title")
-                description = result.get("description")
+                subtitle, labels = extract_rss_metadata(result)
                 enclosure = result.get("enclosure")
                 link = result.get("link")
                 size = result.get("size")
@@ -1363,12 +1464,13 @@ class RssEpisodeQuality(_PluginBase):
                 if rss_key in skip_cache["items"]:
                     cache_hits += 1
                     continue
+                match_text = " ".join(part for part in (title, subtitle, " ".join(labels)) if part)
                 # 检查规则
-                if include_re and not include_re.search(f"{title} {description}"):
-                    logger.info(f"{title} - {description} 不符合包含规则")
+                if include_re and not include_re.search(match_text):
+                    logger.info(f"{title} - {subtitle} 不符合包含规则")
                     continue
-                if exclude_re and exclude_re.search(f"{title} {description}"):
-                    logger.info(f"{title} - {description} 不符合排除规则")
+                if exclude_re and exclude_re.search(match_text):
+                    logger.info(f"{title} - {subtitle} 不符合排除规则")
                     continue
                 if is_variant(title):
                     logger.info(f"{title} - 纯享/加更/先导等衍生版与正片同集号，会顶替正片，跳过")
@@ -1411,7 +1513,7 @@ class RssEpisodeQuality(_PluginBase):
                 if not mediainfo:
                     # 英文名拼错或 TMDB 缺英文名时，改用标题方括号/副标题里的中文名再试
                     original_names = (meta.cn_name, meta.en_name)
-                    for cn_name in chinese_names(title, description):
+                    for cn_name in chinese_names(title, subtitle):
                         if cn_name == meta.cn_name:
                             continue
                         meta.cn_name, meta.en_name = cn_name, None
@@ -1431,14 +1533,17 @@ class RssEpisodeQuality(_PluginBase):
                     self.__remember_skip(skip_cache, rss_key, "非电视剧", 24)
                     continue
                 # 种子
+                site_name = resolve_site_name((feed_url, link, enclosure), site_name_cache)
                 torrentinfo = TorrentInfo(
+                    site_name=site_name,
                     title=title,
-                    description=description,
+                    description=subtitle,
                     enclosure=enclosure,
                     page_url=link,
                     size=size,
                     pubdate=pubdate.strftime("%Y-%m-%d %H:%M:%S") if pubdate else None,
                     site_proxy=self._proxy,
+                    labels=labels,
                 )
                 # 过滤种子
                 if self._filter:
