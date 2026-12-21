@@ -264,6 +264,55 @@ class SilentSubscribeChain(SubscribeChain):
         return None
 
 
+def _is_ubits(site_name, urls) -> bool:
+    from urllib.parse import urlparse
+    if str(site_name).strip().casefold() == "ubits":
+        return True
+    return any("ubits" in (urlparse(str(url)).hostname or "").split(".")
+               for url in urls if url)
+
+
+def _allow_ubits_pack(meta, size) -> bool:
+    # 集号不明时也要先检查体积，避免拆包失败后直接下载整个种子。
+    if len(meta.episode_list or []) == 1 and len(getattr(meta, "season_list", None) or []) <= 1:
+        return True
+    try:
+        return 0 < float(size) <= 50 * 1024 ** 3
+    except (TypeError, ValueError):
+        return False
+
+
+def _india_production(media: MediaInfo, text: str) -> bool:
+    """
+    按原产国和制作国排除印度及合拍作品，国家缺失时参考明确的来源标记。
+
+    :param media: 已识别的媒体。
+    :param text: RSS 标题、简介与标签。
+    :return: 是否跳过该作品。
+    """
+    countries = set()
+    for field in ("origin_country", "production_countries"):
+        values = getattr(media, field, None) or []
+        if isinstance(values, (str, dict)):
+            values = [values]
+        for item in values:
+            if isinstance(item, str):
+                names = [item]
+            elif isinstance(item, dict):
+                names = [item.get("iso_3166_1"), item.get("name")]
+            else:
+                names = [getattr(item, key, None) for key in ("iso_3166_1", "name")]
+            for name in names:
+                if name:
+                    countries.update(part.strip().upper() for part in re.split(r"[,，/|、;]", str(name)) if part.strip())
+    if countries:
+        return bool(countries & {"IN", "IND", "INDIA", "印度", "印度共和国", "印度共和國"})
+    return bool(re.search(
+        r"印度(?!尼西亚|尼西亞|洋|支那|安人)|印剧|印劇|(?<![a-z])(?:india|indian|bollywood)(?![a-z])",
+        text, re.IGNORECASE,
+    ))
+
+
 class RssEpisodeQuality(_PluginBase):
     # 插件名称
     plugin_name = "RSS剧集优选"
@@ -272,7 +321,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.14"
+    plugin_version = "1.5.15"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1532,8 +1581,15 @@ class RssEpisodeQuality(_PluginBase):
                     logger.info(f"{title} - RSS剧集优选仅处理电视剧，跳过{mediainfo.type.value}")
                     self.__remember_skip(skip_cache, rss_key, "非电视剧", 24)
                     continue
+                if _india_production(mediainfo, match_text):
+                    logger.info(f"{title} - 印度出品，跳过")
+                    continue
                 # 种子
                 site_name = resolve_site_name((feed_url, link, enclosure), site_name_cache)
+                if (self._action == "download" and _is_ubits(site_name, (feed_url, link, enclosure))
+                        and not _allow_ubits_pack(meta, size)):
+                    logger.info(f"{title} - UBits 非单集资源超过 50 GiB 或大小不明，跳过")
+                    continue
                 torrentinfo = TorrentInfo(
                     site_name=site_name,
                     title=title,

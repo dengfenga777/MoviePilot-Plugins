@@ -235,6 +235,49 @@ class SilentSubscribeChain(SubscribeChain):
         return None
 
 
+def _is_ubits(site_name, urls) -> bool:
+    from urllib.parse import urlparse
+    if str(site_name).strip().casefold() == "ubits":
+        return True
+    return any("ubits" in (urlparse(str(url)).hostname or "").split(".")
+               for url in urls if url)
+
+
+def _recent_movie(year, current_year: int) -> bool:
+    return str(year).strip() in {str(current_year - offset) for offset in range(3)}
+
+
+def _india_production(media: MediaInfo, text: str) -> bool:
+    """
+    按原产国和制作国排除印度及合拍作品，国家缺失时参考明确的来源标记。
+
+    :param media: 已识别的媒体。
+    :param text: RSS 标题、简介与标签。
+    :return: 是否跳过该作品。
+    """
+    countries = set()
+    for field in ("origin_country", "production_countries"):
+        values = getattr(media, field, None) or []
+        if isinstance(values, (str, dict)):
+            values = [values]
+        for item in values:
+            if isinstance(item, str):
+                names = [item]
+            elif isinstance(item, dict):
+                names = [item.get("iso_3166_1"), item.get("name")]
+            else:
+                names = [getattr(item, key, None) for key in ("iso_3166_1", "name")]
+            for name in names:
+                if name:
+                    countries.update(part.strip().upper() for part in re.split(r"[,，/|、;]", str(name)) if part.strip())
+    if countries:
+        return bool(countries & {"IN", "IND", "INDIA", "印度", "印度共和国", "印度共和國"})
+    return bool(re.search(
+        r"印度(?!尼西亚|尼西亞|洋|支那|安人)|印剧|印劇|(?<![a-z])(?:india|indian|bollywood)(?![a-z])",
+        text, re.IGNORECASE,
+    ))
+
+
 class RssSubscribeMovieNoNotify(_PluginBase):
     # 插件名称
     plugin_name = "电影订阅无通知"
@@ -243,7 +286,7 @@ class RssSubscribeMovieNoNotify(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "2.6.0"
+    plugin_version = "2.6.1"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -1004,8 +1047,15 @@ class RssSubscribeMovieNoNotify(_PluginBase):
         if mediainfo.type != MediaType.MOVIE:
             logger.info(f'{title} - 识别为{mediainfo.type.value}，电影订阅无通知跳过')
             return None
+        if _india_production(mediainfo, match_text):
+            logger.info(f"{title} - 印度出品，跳过")
+            return None
         # 种子
         site_name = resolve_site_name((feed_url, link, enclosure), site_cache if site_cache is not None else {})
+        if (self._action == "download" and _is_ubits(site_name, (feed_url, link, enclosure))
+                and not _recent_movie(getattr(mediainfo, "year", None), datetime.date.today().year)):
+            logger.info(f"{title} - UBits 电影年份不明或不在近三个自然年内，跳过")
+            return None
         torrentinfo = TorrentInfo(
             site_name=site_name,
             title=title,

@@ -96,6 +96,24 @@ def movie(media_id='1'):
 
 
 class MovieTests(unittest.TestCase):
+    def test_production_and_site_filters(self):
+        india = plugin_module._india_production
+        self.assertTrue(india(SimpleNamespace(origin_country=["US", "IN"]), ""))
+        self.assertTrue(india(SimpleNamespace(production_countries=[{"iso_3166_1": "IN"}]), ""))
+        self.assertTrue(india(SimpleNamespace(), "印度"))
+        self.assertFalse(india(SimpleNamespace(), "印度尼西亚"))
+        self.assertFalse(india(SimpleNamespace(origin_country=["US"]), "India"))
+        site = plugin_module._is_ubits
+        self.assertTrue(site("UBits", []))
+        self.assertTrue(site(None, ["https://www.ubits.example/rss"]))
+        self.assertFalse(site("其他", ["https://example.org/ubits"]))
+
+    def test_movie_year_window(self):
+        for year in (2024, "2025", 2026):
+            self.assertTrue(plugin_module._recent_movie(year, 2026))
+        for year in (2023, None, "", 2027):
+            self.assertFalse(plugin_module._recent_movie(year, 2026))
+
     def setUp(self):
         Download.calls = []
         Download.fail = set()

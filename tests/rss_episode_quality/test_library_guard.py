@@ -80,6 +80,28 @@ exec(compile(module,str(source),'exec'),ns)
 Plugin=ns['RssEpisodeQuality']
 
 class PluginTests(unittest.TestCase):
+    def test_production_and_site_filters(self):
+        india = ns["_india_production"]
+        self.assertTrue(india(SimpleNamespace(origin_country=["US", "IN"]), ""))
+        self.assertTrue(india(SimpleNamespace(production_countries=[{"iso_3166_1": "IN"}]), ""))
+        self.assertTrue(india(SimpleNamespace(), "印度"))
+        self.assertFalse(india(SimpleNamespace(), "印度尼西亚"))
+        self.assertFalse(india(SimpleNamespace(origin_country=["US"]), "India"))
+        site = ns["_is_ubits"]
+        self.assertTrue(site("UBits", []))
+        self.assertTrue(site(None, ["https://www.ubits.example/rss"]))
+        self.assertFalse(site("其他", ["https://example.org/ubits"]))
+
+    def test_pack_limit(self):
+        allow = ns["_allow_ubits_pack"]
+        limit = 50 * 1024 ** 3
+        for episodes in ([], [1, 2]):
+            meta = SimpleNamespace(episode_list=episodes)
+            self.assertTrue(allow(meta, limit))
+            for size in (limit + 1, None, 0, "unknown"):
+                self.assertFalse(allow(meta, size))
+        self.assertTrue(allow(SimpleNamespace(episode_list=[2]), limit + 1))
+
     def setUp(self):
         self.plugin=Plugin(); self.plugin._address='feed'; self.plugin._filter=False
         self.plugin._action='download'; self.plugin._mode='missing'; self.plugin._library_servers=''
