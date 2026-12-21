@@ -6,6 +6,15 @@ from typing import Callable
 from urllib.parse import urlparse
 
 
+def episode_title(title: str) -> str:
+    """仅清理分季标题中的另一套编号，保留主标题的单集或区间和原始种子信息。"""
+    if not re.search(r'S\d{1,3}\s*E\d{1,4}', title, re.I):
+        return title
+    return re.sub(
+        r'对应\s*(?:单季|单季版|总集数|绝对集数)\s*[:：]?\s*E\d+(?:\s*[-~～至–—]\s*(?:E?\d+)?)?',
+        ' ', title, flags=re.I)
+
+
 class UncertainLibrary(RuntimeError):
     pass
 

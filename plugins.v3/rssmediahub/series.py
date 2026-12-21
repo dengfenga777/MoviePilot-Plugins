@@ -28,7 +28,7 @@ from . import hr, notices
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
-                     TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
+                     episode_title, TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
                      is_variant_file, is_host_variant, set_host_variant)
 from .adapters import query_library, submit_selected, TORRENT_EXISTS
 
@@ -1376,7 +1376,7 @@ class RssEpisodeQuality(Feature):
                 # 识别媒体信息
                 # RSS 简介可能包含播出总集数、整季范围等，不能用于下载覆盖范围。
                 # 标题没有明确集数时保持未知，查库阶段拆包读取种子文件名。
-                meta = MetaInfo(title=title)
+                meta = MetaInfo(title=episode_title(title))
                 if not meta.name:
                     logger.warning(f"{title} 未识别到有效数据")
                     self.__remember_skip(skip_cache, rss_key, "未识别到有效数据", 24)

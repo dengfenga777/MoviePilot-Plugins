@@ -15,6 +15,16 @@ sys.modules['hubtest'] = pkg
 hr = importlib.import_module('hubtest.hr')
 
 
+class EpisodeTitleTests(unittest.TestCase):
+    def test_alternate_number(self):
+        clean = importlib.import_module('hubtest.engine').episode_title
+        title = "Show S10E19 2160p-FROGWeb[凡人修仙传 第10季 对应单季E177- | 第10季 第19集]"
+        self.assertEqual(clean(title), title.replace("对应单季E177- ", " "))
+        self.assertEqual(clean("Show S10E18-E19 [对应单季：E176-E177]"), "Show S10E18-E19 [ ]")
+        for original in ["Show S10E19-E177", "Show S10 全24集", "Show [对应单季E177]", "Show S10E19"]:
+            self.assertEqual(clean(original), original)
+
+
 class HRTests(unittest.TestCase):
     def test_markers(self):
         for marker, expected in [('H3',72), ('[H5]',120), ('H&amp;R:&nbsp;</b>5day',120),
