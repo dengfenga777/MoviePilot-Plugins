@@ -113,7 +113,9 @@ def form(parts):
                      group("保种条件", "min_seed_hours exclude_tags protect_unorganized notify"),
                      group("手动执行", "onlyonce", "关闭试运行后会删除 qB 任务和本地文件。", True)]
         else:
-            body.append(group("订阅计划", "enabled onlyonce cron action"))
+            controls["notify"] = node("VSwitch", model=key+"_notify", label="发送下载与订阅通知",
+                                      color="primary", inset=True, density="comfortable", hideDetails="auto")
+            body.append(group("订阅计划", "enabled notify cron action onlyonce"))
             if key == "series":
                 body.append(group("画质与追更", "mode smart_quality target_quality max_downloads",
                                   "追更优先时先下载新集，再按目标画质升级。次数含首次下载，可选 1–5 次。"))

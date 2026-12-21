@@ -24,7 +24,7 @@ from app.sdk.services import RuleHelper, MediaServerHelper
 from .feature import Feature
 from . import hr
 from app.schemas import ExistMediaInfo
-from app.schemas.types import MediaSource, SystemConfigKey, MediaType
+from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 try:
     # MoviePilot v3.3.4+：安全提取 RSS 副标题和标签，避免整页 HTML/MediaInfo 污染识别与过滤
@@ -189,7 +189,7 @@ class _SilentMessageHelper:
         self._wrapped = wrapped
 
     def put(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽系统通知")
+        logger.info("电影订阅：已屏蔽系统通知")
         return None
 
     def __getattr__(self, item):
@@ -206,15 +206,15 @@ class SilentDownloadChain(DownloadChain):
         self.messagehelper = _SilentMessageHelper(self.messagehelper)
 
     def _build_download_notification(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽下载链持久通知")
+        logger.info("电影订阅：已屏蔽下载链持久通知")
         return None
 
     def post_message(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽下载链通知")
+        logger.info("电影订阅：已屏蔽下载链通知")
         return None
 
     async def async_post_message(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽下载链异步通知")
+        logger.info("电影订阅：已屏蔽下载链异步通知")
         return None
 
 
@@ -228,11 +228,11 @@ class SilentSubscribeChain(SubscribeChain):
         self.messagehelper = _SilentMessageHelper(self.messagehelper)
 
     def post_message(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽订阅链通知")
+        logger.info("电影订阅：已屏蔽订阅链通知")
         return None
 
     async def async_post_message(self, *args, **kwargs):
-        logger.info("电影订阅无通知：已屏蔽订阅链异步通知")
+        logger.info("电影订阅：已屏蔽订阅链异步通知")
         return None
 
 
@@ -281,9 +281,9 @@ def _india_production(media: MediaInfo, text: str) -> bool:
 
 class RssSubscribeMovieNoNotify(Feature):
     # 插件名称
-    plugin_name = "电影订阅无通知"
+    plugin_name = "电影订阅"
     # 插件描述
-    plugin_desc = "定时刷新电影 RSS，仅处理电影：同一部电影只下载最好的一个版本（4K 优先、同分辨率码率高优先），媒体库已有低分辨率版本时也升级一次，不发送系统通知。"
+    plugin_desc = "定时刷新电影 RSS，仅处理电影：同一部电影只下载最好的一个版本（4K 优先、同分辨率码率高优先），媒体库已有低分辨率版本时也升级一次。"
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
@@ -327,10 +327,10 @@ class RssSubscribeMovieNoNotify(Feature):
 
         # 配置
         if config:
+            self._notify = config.get("notify", False) is True
             self.__validate_and_fix_config(config=config)
             self._enabled = config.get("enabled")
             self._cron = config.get("cron")
-            self._notify = False
             self._onlyonce = config.get("onlyonce")
             self._address = config.get("address")
             self._include = config.get("include")
@@ -346,7 +346,7 @@ class RssSubscribeMovieNoNotify(Feature):
 
         if self._onlyonce:
             self._scheduler = BackgroundScheduler(timezone=settings.TZ)
-            logger.info("电影订阅无通知服务启动，立即运行一次")
+            logger.info("电影订阅服务启动，立即运行一次")
             self._scheduler.add_job(func=self.check, trigger='date',
                                     run_date=datetime.datetime.now(
                                         tz=pytz.timezone(settings.TZ)) + datetime.timedelta(seconds=3)
@@ -452,7 +452,7 @@ class RssSubscribeMovieNoNotify(Feature):
                 "endpoint": self.delete_history,
                 "methods": ["POST"],
                 "auth": "bear",
-                "summary": "删除电影订阅无通知历史记录",
+                "summary": "删除电影订阅历史记录",
                 "response_model": schemas.Response[None]
             }
         ]
@@ -471,7 +471,7 @@ class RssSubscribeMovieNoNotify(Feature):
         if self._enabled and self._cron:
             return [{
                 "id": "RssSubscribeMovieNoNotify",
-                "name": "电影订阅无通知服务",
+                "name": "电影订阅服务",
                 "trigger": CronTrigger.from_crontab(self._cron),
                 "func": self.check,
                 "kwargs": {}
@@ -479,7 +479,7 @@ class RssSubscribeMovieNoNotify(Feature):
         elif self._enabled:
             return [{
                 "id": "RssSubscribeMovieNoNotify",
-                "name": "电影订阅无通知服务",
+                "name": "电影订阅服务",
                 "trigger": "interval",
                 "func": self.check,
                 "kwargs": {"minutes": 30}
@@ -779,7 +779,7 @@ class RssSubscribeMovieNoNotify(Feature):
         """
         self.update_config({
             "enabled": self._enabled,
-            "notify": False,
+            "notify": self._notify,
             "onlyonce": self._onlyonce,
             "cron": self._cron,
             "address": self._address,
@@ -826,12 +826,12 @@ class RssSubscribeMovieNoNotify(Feature):
     def check(self):
         """串行执行 RSS 检查，避免定时任务与手动运行重叠。"""
         if not lock.acquire(blocking=False):
-            logger.warning("电影订阅无通知正在运行，本次任务跳过")
+            logger.warning("电影订阅正在运行，本次任务跳过")
             return
         try:
             self.__check()
         except Exception as err:
-            logger.error(f'电影订阅无通知运行失败：{str(err)} - {traceback.format_exc()}')
+            logger.error(f'电影订阅运行失败：{str(err)} - {traceback.format_exc()}')
         finally:
             lock.release()
 
@@ -847,7 +847,7 @@ class RssSubscribeMovieNoNotify(Feature):
         else:
             history: List[dict] = self.get_data('history') or []
             if not isinstance(history, list):
-                logger.warning("电影订阅无通知历史数据格式异常，将从空历史重新开始")
+                logger.warning("电影订阅历史数据格式异常，将从空历史重新开始")
                 history = []
         processed_keys = {
             str(item.get("key"))
@@ -857,8 +857,8 @@ class RssSubscribeMovieNoNotify(Feature):
         downloads = self.get_data("movie_downloads_v1") or {}
         if not isinstance(downloads, dict):
             downloads = {}
-        downloadchain = SilentDownloadChain()
-        subscribechain = SilentSubscribeChain()
+        downloadchain = DownloadChain() if self._notify else SilentDownloadChain()
+        subscribechain = SubscribeChain() if self._notify else SilentSubscribeChain()
         rulehelper = RuleHelper()
         filter_groups = self.systemconfig.get(SystemConfigKey.SubscribeFilterRuleGroups)
         # 1. 读完所有 RSS 源，按电影分组；RSS 源的先后顺序就是同等画质下的站点优先级
@@ -937,7 +937,7 @@ class RssSubscribeMovieNoNotify(Feature):
             logger.warning(f'未识别到媒体信息，标题：{title}')
             return None
         if mediainfo.type != MediaType.MOVIE:
-            logger.info(f'{title} - 识别为{mediainfo.type.value}，电影订阅无通知跳过')
+            logger.info(f'{title} - 识别为{mediainfo.type.value}，电影订阅跳过')
             return None
         if _india_production(mediainfo, match_text):
             logger.info(f"{title} - 印度出品，跳过")
@@ -1013,8 +1013,8 @@ class RssSubscribeMovieNoNotify(Feature):
                 media_id=mediainfo.media_id,
                 season=None,
                 exist_ok=True,
-                message=False,
-                username="电影RSS订阅无通知"
+                message=self._notify,
+                username="电影RSS订阅"
             )
             if not subscribe_id:
                 logger.error(f"{mediainfo.title_year} 添加订阅失败：{subscribe_message or '未知错误'}")
@@ -1066,7 +1066,7 @@ class RssSubscribeMovieNoNotify(Feature):
                     torrent_info=candidate["torrentinfo"],
                 ),
                 save_path=self._save_path or None,
-                username="电影RSS订阅无通知"
+                username="电影RSS订阅"
             )
             if not result:
                 logger.error(f'{candidate["title"]} 下载失败，尝试下一个版本')
@@ -1143,11 +1143,10 @@ class RssSubscribeMovieNoNotify(Feature):
         processed_keys.add(candidate["rss_key"])
 
     def __log_and_notify_error(self, message):
-        """
-        记录错误日志，不发送系统通知
-        """
         logger.error(message)
-        # no notification by design
+        if self._notify:
+            self.post_message(mtype=MessageType.Plugin, title=f"【{self.plugin_name}】配置异常",
+                              text="请检查筛选规则及种子大小范围，详细信息见插件日志。")
 
     def __validate_and_fix_config(self, config: dict = None) -> bool:
         """
@@ -1155,7 +1154,7 @@ class RssSubscribeMovieNoNotify(Feature):
         """
         size_range = config.get("size_range")
         if size_range and not self.__is_number_or_range(str(size_range)):
-            self.__log_and_notify_error(f"电影订阅无通知出错，种子大小设置错误：{size_range}")
+            self.__log_and_notify_error(f"电影订阅出错，种子大小设置错误：{size_range}")
             config["size_range"] = None
             return False
         return True

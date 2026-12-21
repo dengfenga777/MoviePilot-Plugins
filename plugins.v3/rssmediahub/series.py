@@ -184,14 +184,8 @@ class _SilentMessageHelper:
         return getattr(self._wrapped, item)
 
 
-class SilentDownloadChain(DownloadChain):
-    """
-    DownloadChain variant that keeps download behavior but suppresses notifications.
-    """
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.messagehelper = _SilentMessageHelper(self.messagehelper)
+class SelectedDownloadChain(DownloadChain):
+    """Use the host notification path without bypassing strict episode selection."""
 
     selection_season = None
     last_downloader = None
@@ -233,6 +227,16 @@ class SilentDownloadChain(DownloadChain):
             self.last_error = "下载器或种子解析发生异常，未启动整包回退"
             logger.warning(self.last_error)
             return None, None, None, "严格选集提交失败，保留暂停任务供检查"
+
+
+class SilentDownloadChain(SelectedDownloadChain):
+    """
+    DownloadChain variant that keeps download behavior but suppresses notifications.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.messagehelper = _SilentMessageHelper(self.messagehelper)
 
     def _build_download_notification(self, *args, **kwargs):
         logger.info("RSS剧集优选：已屏蔽下载链持久通知")
@@ -318,7 +322,7 @@ class RssEpisodeQuality(Feature):
     # 插件名称
     plugin_name = "RSS剧集优选"
     # 插件描述
-    plugin_desc = "追更优先：新集立即下载（多个版本同时出现时画质、码率优先，站点优先级最后），之后只升级一次到目标画质，每集下载次数可控；严格媒体库查重（支持多版本）、整包只选缺集，不发送系统通知。"
+    plugin_desc = "追更优先：新集立即下载（多个版本同时出现时画质、码率优先，站点优先级最后），之后只升级一次到目标画质，每集下载次数可控；严格媒体库查重（支持多版本）、整包只选缺集。"
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
@@ -385,10 +389,10 @@ class RssEpisodeQuality(Feature):
                 # 1.3.0 起默认“追更优先”；仅迁移仍停留在旧默认值“只补缺集”的配置
                 config["mode"] = "chase"
                 logger.info("RSS剧集优选：下载模式已从旧默认“只补缺集”切换为“追更优先”")
+            self._notify = config.get("notify", False) is True
             self.__validate_and_fix_config(config=config)
             self._enabled = config.get("enabled")
             self._cron = config.get("cron")
-            self._notify = False
             self._onlyonce = config.get("onlyonce")
             self._address = config.get("address")
             self._include = config.get("include")
@@ -898,7 +902,7 @@ class RssEpisodeQuality(Feature):
         """
         self.update_config({
             "enabled": self._enabled,
-            "notify": False,
+            "notify": self._notify,
             "onlyonce": self._onlyonce,
             "cron": self._cron,
             "address": self._address,
@@ -1302,8 +1306,8 @@ class RssEpisodeQuality(Feature):
                 logger.warning("RSS剧集优选历史数据格式异常，将从空历史重新开始")
                 history = []
         history = [item for item in history if isinstance(item, dict)]
-        downloadchain = SilentDownloadChain()
-        subscribechain = SilentSubscribeChain()
+        downloadchain = SelectedDownloadChain() if self._notify else SilentDownloadChain()
+        subscribechain = SubscribeChain() if self._notify else SilentSubscribeChain()
         rulehelper = RuleHelper()
         filter_groups = self.systemconfig.get(SystemConfigKey.SubscribeFilterRuleGroups)
         skip_cache = self.__load_skip_cache(self.__config_fingerprint(filter_groups))
@@ -1725,7 +1729,7 @@ class RssEpisodeQuality(Feature):
                         media_id=mediainfo.media_id,
                         season=meta.begin_season,
                         exist_ok=True,
-                        message=False,
+                        message=self._notify,
                         username="RSS剧集优选"
                     )
                     if not subscribe_id:
@@ -1784,7 +1788,7 @@ class RssEpisodeQuality(Feature):
     def __report_library_health(self, library_down, library_ok):
         """媒体库不可用/恢复时各发一条通知；持续故障不重复提醒。
 
-        插件平时不发系统通知，这是唯一例外：查重失败意味着所有下载都会停下。
+        媒体库异常和恢复提醒独立于下载通知。
         """
         state = self.get_data("library_health_v1")
         was_down = isinstance(state, dict) and bool(state.get("down"))
@@ -1798,11 +1802,10 @@ class RssEpisodeQuality(Feature):
                               text="媒体库查询恢复正常，剧集优选已继续工作。")
 
     def __log_and_notify_error(self, message):
-        """
-        记录错误日志，不发送系统通知
-        """
         logger.error(message)
-        # no notification by design
+        if self._notify:
+            self.post_message(mtype=MessageType.Plugin, title=f"【{self.plugin_name}】配置异常",
+                              text="请检查筛选规则及种子大小范围，详细信息见插件日志。")
 
     def __validate_and_fix_config(self, config: dict = None) -> bool:
         """
