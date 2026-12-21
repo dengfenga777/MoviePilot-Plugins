@@ -1460,7 +1460,7 @@ class RssEpisodeQuality(Feature):
                         f"{title} - 已命中订阅规则组：{', '.join(active_group_names)}，"
                         f"优先级：{getattr(torrentinfo, 'pri_order', '-')}"
                     )
-                self._hr_by_key[rss_key] = hr.rss_hours(result, site_name, feed_url)
+                self._hr_by_key[rss_key] = hr.rss_state(result, site_name, feed_url)
                 context = Context(meta_info=meta, media_info=mediainfo, torrent_info=torrentinfo)
                 smart = self._smart_quality and self._action == "download" and mediainfo.type == MediaType.TV
                 episode_keys = self.__episode_keys(meta, mediainfo) if smart else []

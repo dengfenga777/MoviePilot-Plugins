@@ -66,6 +66,37 @@ class HRTests(unittest.TestCase):
         self.assertFalse(self.run_cleanup(80,'H5',companion=True))
         self.assertTrue(self.run_cleanup(120,'H5',companion=True))
 
+    def test_no_hr_is_explicit(self):
+        for value in (False, 0, '0', 'false', 'no', '无'):
+            self.assertEqual(hr.rss_state({'hr': value}, '彩虹岛', ''), 'none')
+        for result in ({}, {'hr': None}, {'hr': ''}, {'labels': ['Free', '2xFree']},
+                       {'description': 'H&amp;R: 0'}, {'title': 'CHDWEB'}):
+            self.assertEqual(hr.rss_state(result,'CHDBits',''), 'unknown')
+        for flag in ('无HR', 'CHD-NOHR', 'No H&R', 'H&R: 无'):
+            self.assertEqual(hr.rss_state({'labels':[flag]},'CHDBits',''), 'none')
+            self.assertTrue(self.run_cleanup(1, flag))
+        self.assertTrue(self.run_cleanup(1, records={'a':'none'}))
+        self.assertFalse(self.run_cleanup(1, 'Free'))
+        self.assertFalse(self.run_cleanup(1, 'MOVIEPILOT,CHD-NOHR'))
+
+    def test_conflicts_keep_protection(self):
+        self.assertEqual(hr.rss_state({'hr':False,'tags':['免费','H5']},'彩虹岛',''),'H5')
+        self.assertEqual(hr.rss_state({'hit_and_run':True,'hr':3},'彩虹岛',''),'H3')
+        self.assertEqual(hr.rss_state({'hr':'3day'},'彩虹岛',''),'H3')
+        self.assertFalse(self.run_cleanup(74,'CHD-NOHR,H5'))
+        self.assertFalse(self.run_cleanup(74,'CHD-NOHR',records={'a':120}))
+        self.assertFalse(self.run_cleanup(74,'H5',records={'a':'none'},companion=True))
+        self.assertTrue(self.run_cleanup(1,'CHD-NOHR',records={'a':'unknown'}))
+        self.assertFalse(self.run_cleanup(1,'HR',records={'a':'none'}))
+
+    def test_alternate_tracker(self):
+        tracker='https://tracker.rainbowisland.co/announce'
+        self.assertTrue(hr.chd_url(tracker))
+        self.assertFalse(hr.chd_url('https://notrainbowisland.co'))
+        self.assertFalse(self.run_cleanup(40,tracker=tracker))
+        self.assertTrue(self.run_cleanup(40,'无HR',tracker=tracker))
+        self.assertFalse(self.run_cleanup(40,'H3',tracker=tracker))
+
     def test_unknown_tracker(self):
         self.assertFalse(self.run_cleanup(20,tracker='',failed=True))
         self.assertTrue(self.run_cleanup(20,tracker='https://other.example/announce'))
@@ -86,7 +117,7 @@ class HubUITests(unittest.TestCase):
             comment='', tracker='https://tracker.chdbits.xyz/', save_path='/downloads')], False)
         part = NS(service_infos={'qb':NS(instance=qb)}, _downloaders=['qb'], _check_path='',
                   build_item=lambda name, task:task)
-        self.assertEqual(self.ui.inspection(part,{}),('/downloads',[(71*3600,72,'test')],''))
+        self.assertEqual(self.ui.inspection(part,{}),('/downloads',[(71*3600,'H3','test')],''))
         self.assertEqual([m[0] for m in qb.method_calls],['get_torrents'])
         qb.get_torrents.return_value = ([], True)
         self.assertTrue(self.ui.inspection(part,{})[2])

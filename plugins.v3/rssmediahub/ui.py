@@ -16,7 +16,7 @@ ICONS = {"movie": "mdi-movie-outline", "series": "mdi-television-play", "cleanup
 RULES = {
     "movie": "UBits 仅下载近三个自然年的电影。所有站点过滤印度出品及合拍作品。",
     "series": "UBits 单集照常追更。超过 50 GiB 或大小不明的多集包和无集号资源会跳过。所有站点过滤印度出品及合拍作品。",
-    "cleanup": "CHD 按实际做种时间保护，H3 为 72 小时，H5 和未知等级为 120 小时。共用文件的任务整组保护。",
+    "cleanup": "明确无 HR 按普通规则清理。H3 保护 72 小时，H5 和未识别保护 120 小时。免费不代表无 HR。",
 }
 
 
@@ -187,9 +187,9 @@ def inspection(part, records):
                     continue
                 if not path:
                     path = item["save_path"]
-                limit = hr.known_hours(item, records)
-                if limit:
-                    entries.append((limit*3600-item["actual_seed"], limit, item["name"]))
+                state = hr.classify(item, records)
+                if state:
+                    entries.append((hr.LIMIT[state]*3600-item["actual_seed"], state, item["name"]))
     except Exception:
         problem = "未能完整读取下载器状态"
     return path, sorted(entries, reverse=True), problem
@@ -221,18 +221,27 @@ def protection(entries, problem):
             label("H3 · 72 小时　 H5 / 未分级 · 120 小时", SMALL+"margin:12px 0 6px;")]
     if problem:
         rows.append(label(problem))
-    elif entries:
-        rows.append(label(f"已识别 {len(entries)} 个任务，{len(entries)-len(active)} 个已达到时长"))
-    else:
+    if entries:
+        counts = {key: sum(state == key for _, state, _ in entries) for key in hr.LIMIT}
+        rows.append(label(" · ".join(f"{hr.LABEL[k]} {v} 个" for k,v in counts.items() if v)))
+    elif not problem:
         rows.append(label("当前列表未识别到 CHD 任务"))
-    rows.append(label("按 qB 实际做种时间估算，仅统计列表中可识别的任务。", SMALL+"margin-top:8px;"))
-    if active:
+    rows.append(label("免费不代表无 HR。未识别时按 120 小时保护，仅统计 qB 列表中可识别的任务。", SMALL+"margin-top:8px;"))
+    if entries:
         items = []
-        for left, limit, title in active:
-            done = limit - left/3600
-            items.append(box("margin:0 14px 14px;", label(clean(title), SMALL),
-                             label(f"已做种 {done:.1f} / {limit} 小时", SMALL+"margin:4px 0;"),
-                             meter(100*done/limit, "#41b6ab")))
+        for left, state, title in entries:
+            limit = hr.LIMIT[state]
+            detail = [label(clean(title), SMALL)]
+            text = "明确无 HR · 按普通规则清理"
+            if limit:
+                done = limit - left/3600
+                text = f"{hr.LABEL[state]} · 已做种 {done:.1f} / {limit} 小时"
+                if left <= 0:
+                    text += " · 已达时长"
+            detail.append(label(text, SMALL+"margin:4px 0;"))
+            if limit:
+                detail.append(meter(100*done/limit, "#e6a04b" if state=="unknown" else "#41b6ab"))
+            items.append(box("margin:0 14px 14px;", *detail))
         rows.append(fold("保护明细", "", [box("max-height:300px;overflow:auto;", *items)]))
     return box(BOX+"padding:16px;", *rows)
 

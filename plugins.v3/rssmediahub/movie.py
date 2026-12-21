@@ -988,7 +988,7 @@ class RssSubscribeMovieNoNotify(Feature):
             size_value = 0
         return {
             "title": title, "rss_key": rss_key, "meta": meta, "mediainfo": mediainfo,
-            "hr_hours": hr.rss_hours(result, site_name, feed_url),
+            "hr_state": hr.rss_state(result, site_name, feed_url),
             "torrentinfo": torrentinfo, "res": resolution(title), "size": size_value,
             "cnsub": has_cnsub(match_text),
             # 订阅规则组里的优先级（越大越好，未开规则过滤时为 0）
@@ -1073,7 +1073,7 @@ class RssSubscribeMovieNoNotify(Feature):
                 continue
             logger.info(f'{mediainfo.title_year} 共 {len(candidates)} 个版本，'
                         f'{"补中字版" if sub_upgrade else "升级" if record else "下载"}：{candidate["title"]}')
-            self.owner.remember_hr(result, candidate["hr_hours"])
+            self.owner.remember_hr(result, candidate["hr_state"])
             downloads[media_key] = {
                 "res": max(candidate["res"], int((record or {}).get("res") or 0)),
                 "count": (record or {}).get("count", 0) + 1,

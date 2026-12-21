@@ -2,14 +2,14 @@ from threading import RLock
 import re
 from app.sdk.plugin import _PluginBase
 from app.sdk.logging import logger
-from . import movie, series, cleanup, ui
+from . import movie, series, cleanup, ui, hr
 
 
 class RssMediaHub(_PluginBase):
     plugin_name = "RSS 影视与保种管理"
     plugin_desc = "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。"
     plugin_icon = "rss.png"
-    plugin_version = "1.1.0"
+    plugin_version = "1.1.1"
     plugin_author = "misaya"
     author_url = "https://github.com/dengfenga777"
     plugin_config_prefix = "rssmediahub_"
@@ -42,16 +42,16 @@ class RssMediaHub(_PluginBase):
             self._settings.update({prefix + k: v for k, v in changes.items()})
             self.update_config(dict(self._settings))
 
-    def remember_hr(self, torrent_hash, hours):
+    def remember_hr(self, torrent_hash, state):
         key = str(torrent_hash).lower()
-        if not hours or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", key):
+        if not state or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", key):
             return
         try:
             with self._mutex:
                 records = self.get_data("chd_hr_v1") or {}
-                records[key] = max(records.get(key, 0), hours)
+                records[key] = hr.combine(hr.stored(records.get(key)), state)
                 self.save_data("chd_hr_v1", records)
-            logger.info(f"CHD 保种保护 {key[:8]}，至少 {hours} 小时")
+            logger.info(f"CHD {key[:8]}，{hr.LABEL[records[key]]}")
         except Exception:
             logger.warning("CHD 记录保存失败，清理时依据 Tracker 与 qB 标签判断")
 
