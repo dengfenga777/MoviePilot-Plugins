@@ -13,7 +13,7 @@ from app.sdk.logging import logger
 from app.sdk.services import DownloaderHelper
 from app.sdk.utilities import StringUtils
 from .feature import Feature
-from . import hr
+from . import hr, notices
 from app.schemas import NotificationType, ServiceInfo
 
 lock = threading.Lock()
@@ -455,14 +455,9 @@ class QbLowSpaceCleanup(Feature):
                 "deleted_size": StringUtils.str_filesize(deleted_bytes)
             })
             if self._notify:
-                self.post_message(
-                    mtype=NotificationType.SiteMessage,
-                    title="【qB空间不足删种】",
-                    text=(
-                        f"剩余 {StringUtils.str_filesize(free_bytes)} 低于阈值，"
-                        f"{mode} {deleted_count} 组，约 {StringUtils.str_filesize(deleted_bytes)}"
-                    )
-                )
+                self.post_message(mtype=NotificationType.SiteMessage, **notices.cleanup(
+                    self._dry_run, deleted_count, StringUtils.str_filesize(deleted_bytes),
+                    StringUtils.str_filesize(free_bytes), StringUtils.str_filesize(target_bytes)))
 
     def __build_groups(self, torrents: List[dict]) -> List[dict]:
         """

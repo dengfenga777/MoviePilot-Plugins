@@ -2,14 +2,14 @@ from threading import RLock
 import re
 from app.sdk.plugin import _PluginBase
 from app.sdk.logging import logger
-from . import movie, series, cleanup, ui, hr
+from . import movie, series, cleanup, ui, hr, notices
 
 
 class RssMediaHub(_PluginBase):
     plugin_name = "RSS 影视与保种管理"
     plugin_desc = "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。"
     plugin_icon = "rss.png"
-    plugin_version = "1.1.4"
+    plugin_version = "1.2.0"
     plugin_author = "misaya"
     author_url = "https://github.com/dengfenga777"
     plugin_config_prefix = "rssmediahub_"
@@ -61,6 +61,9 @@ class RssMediaHub(_PluginBase):
     @staticmethod
     def get_command():
         return []
+
+    def get_notification_types(self):
+        return notices.types()
 
     def get_service(self):
         return [dict(job, id="RssMediaHub_" + key) for key, (_, part) in self._parts.items()

@@ -24,7 +24,7 @@ from app.sdk.media import Context, MediaInfo, MetaInfo, TorrentInfo, resolve_med
 from app.sdk.network import RssHelper
 from app.sdk.services import RuleHelper, MediaServerHelper, DownloaderHelper
 from .feature import Feature
-from . import hr
+from . import hr, notices
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
@@ -1794,18 +1794,15 @@ class RssEpisodeQuality(Feature):
         was_down = isinstance(state, dict) and bool(state.get("down"))
         if library_down and not was_down:
             self.save_data("library_health_v1", {"down": True, "since": time.time(), "error": library_down})
-            self.post_message(mtype=MessageType.Plugin, title="【RSS剧集优选】媒体库查询失败",
-                              text=f"连续多部剧查询媒体库失败，查重已暂停，所有下载暂缓。\n错误：{library_down}")
+            self.post_message(mtype=MessageType.Plugin, **notices.health(True, "连续多部剧查询失败，请检查媒体库连接和插件日志。"))
         elif was_down and not library_down and library_ok:
             self.save_data("library_health_v1", {"down": False, "since": time.time()})
-            self.post_message(mtype=MessageType.Plugin, title="【RSS剧集优选】媒体库查询已恢复",
-                              text="媒体库查询恢复正常，剧集优选已继续工作。")
+            self.post_message(mtype=MessageType.Plugin, **notices.health(False))
 
     def __log_and_notify_error(self, message):
         logger.error(message)
         if self._notify:
-            self.post_message(mtype=MessageType.Plugin, title=f"【{self.plugin_name}】配置异常",
-                              text="请检查筛选规则及种子大小范围，详细信息见插件日志。")
+            self.post_message(mtype=MessageType.Plugin, **notices.config_error(self.plugin_name))
 
     def __validate_and_fix_config(self, config: dict = None) -> bool:
         """
