@@ -117,10 +117,23 @@ class HubUITests(unittest.TestCase):
             comment='', tracker='https://tracker.chdbits.xyz/', save_path='/downloads')], False)
         part = NS(service_infos={'qb':NS(instance=qb)}, _downloaders=['qb'], _check_path='',
                   build_item=lambda name, task:task)
-        self.assertEqual(self.ui.inspection(part,{}),('/downloads',[(71*3600,'H3','test')],''))
+        self.assertEqual(self.ui.inspection(part,{}),('/downloads',[(71*3600,'H3','test','彩虹岛（CHD） · tracker.chdbits.xyz')],''))
         self.assertEqual([m[0] for m in qb.method_calls],['get_torrents'])
         qb.get_torrents.return_value = ([], True)
         self.assertTrue(self.ui.inspection(part,{})[2])
+
+    def test_group_is_independent_of_tracker(self):
+        for host in ("tracker.ptchdbits.co", "tracker.rainbowisland.co", "chdbits.xyz"):
+            site = self.ui.tracker_site(f"https://user:pw@{host}/secret/announce?key=private")
+            self.assertEqual(site, f"彩虹岛（CHD） · {host}")
+            panel = str(self.ui.protection([(432000, "unknown", "Life.is.a.Choice-HHWEB", site)], ""))
+            for field in ("制作组", "HHWEB（憨憨）", "Tracker 站点", "彩虹岛（CHD）", "HR 状态", "未识别"):
+                self.assertIn(field, panel)
+            self.assertNotIn("private", panel)
+        self.assertEqual(self.ui.release_group("Ultraman.Omega-HHWEB.mkv"), "HHWEB（憨憨）")
+        self.assertEqual(self.ui.release_group("Movie.WEB-DL"), "未识别")
+        self.assertEqual(self.ui.tracker_site(""), "未获取")
+        self.assertEqual(self.ui.tracker_site("https://tracker.hhanclub.net/announce"), "憨憨 · tracker.hhanclub.net")
 
     def test_history_presentation(self):
         row = dict(title='电影', time='2026-01-01', record_id='example')

@@ -2,6 +2,7 @@
 from datetime import datetime
 import re
 import shutil
+from urllib.parse import urlsplit
 from . import hr
 
 BORDER = "1px solid rgba(var(--v-theme-on-surface),.13)"
@@ -167,6 +168,31 @@ def overview(parts, history, now):
                box("display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:14px;", *metrics))
 
 
+def release_group(title):
+    """Use the release suffix only for display, never as a tracker signal."""
+    name = re.sub(r"\.(?:mkv|mp4|ts|m2ts|avi|iso)$", "", str(title).strip(), flags=re.I)
+    match = re.search(r"-([A-Za-z][A-Za-z0-9_]{1,23})(?:\s*\[[^\]]*\])*\s*$", name)
+    if not match or match[1].upper() in {"DL", "RIP", "HD", "MA", "DTS", "HDR", "AAC", "HEVC"}:
+        return "未识别"
+    group = match[1]
+    return "HHWEB（憨憨）" if group.upper() == "HHWEB" else group
+
+
+def tracker_site(url):
+    """Display the active tracker host without credentials, paths or queries."""
+    try:
+        host = (urlsplit(str(url)).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return "未识别"
+    if not re.fullmatch(r"[a-z0-9.-]+", host):
+        return "未获取"
+    if hr.chd_url(url):
+        return f"彩虹岛（CHD） · {host}"
+    if host == "hhanclub.net" or host.endswith(".hhanclub.net"):
+        return f"憨憨 · {host}"
+    return host
+
+
 def inspection(part, records):
     """One read per configured downloader. Never fetch individual tracker URLs on a page view."""
     entries, path, problem = [], part._check_path, ""
@@ -189,7 +215,8 @@ def inspection(part, records):
                     path = item["save_path"]
                 state = hr.classify(item, records)
                 if state:
-                    entries.append((hr.LIMIT[state]*3600-item["actual_seed"], state, item["name"]))
+                    entries.append((hr.LIMIT[state]*3600-item["actual_seed"], state, item["name"],
+                                    tracker_site(item["tracker"])))
     except Exception:
         problem = "未能完整读取下载器状态"
     return path, sorted(entries, reverse=True), problem
@@ -222,27 +249,31 @@ def protection(entries, problem):
     if problem:
         rows.append(label(problem))
     if entries:
-        counts = {key: sum(state == key for _, state, _ in entries) for key in hr.LIMIT}
+        counts = {key: sum(state == key for _, state, _, _ in entries) for key in hr.LIMIT}
         rows.append(label(" · ".join(f"{hr.LABEL[k]} {v} 个" for k,v in counts.items() if v)))
     elif not problem:
         rows.append(label("当前列表未识别到 CHD 任务"))
     rows.append(label("免费不代表无 HR。未识别时按 120 小时保护，仅统计 qB 列表中可识别的任务。", SMALL+"margin-top:8px;"))
     if entries:
         items = []
-        for left, state, title in entries:
+        for left, state, title, site in entries:
             limit = hr.LIMIT[state]
-            detail = [label(clean(title), SMALL)]
-            text = "明确无 HR · 按普通规则清理"
+            detail = [label(clean(title), BOLD+"font-size:13px;margin-bottom:7px;")]
+            for field, value in (("制作组", release_group(title)), ("Tracker 站点", site),
+                                 ("HR 状态", hr.LABEL[state])):
+                detail.append(box("display:grid;grid-template-columns:86px minmax(0,1fr);gap:6px;margin:3px 0;",
+                                  label(field), label(value, "font-size:13px;overflow-wrap:anywhere;")))
+            text = "按普通规则清理"
             if limit:
                 done = limit - left/3600
-                text = f"{hr.LABEL[state]} · 已做种 {done:.1f} / {limit} 小时"
+                text = f"已做种 {done:.1f} / {limit} 小时"
                 if left <= 0:
                     text += " · 已达时长"
             detail.append(label(text, SMALL+"margin:4px 0;"))
             if limit:
                 detail.append(meter(100*done/limit, "#e6a04b" if state=="unknown" else "#41b6ab"))
-            items.append(box("margin:0 14px 14px;", *detail))
-        rows.append(fold("保护明细", "", [box("max-height:300px;overflow:auto;", *items)]))
+            items.append(box(BOX+"padding:12px;margin:0 10px 12px;", *detail))
+        rows.append(fold("保护明细", "", [box("max-height:440px;overflow:auto;", *items)]))
     return box(BOX+"padding:16px;", *rows)
 
 
