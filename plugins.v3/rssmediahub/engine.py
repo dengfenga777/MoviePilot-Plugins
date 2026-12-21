@@ -1,6 +1,6 @@
 """Pure policy and validated Emby-family HTTP queries; no MoviePilot state or side effects."""
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from typing import Callable
 from urllib.parse import urlparse
@@ -30,6 +30,70 @@ class Library:
     servers: tuple = ()
     # 无法确定季集的条目数（已忽略，不阻止整部剧）
     unplaced: int = 0
+
+    @classmethod
+    def staging_index(cls, root):
+        """每轮只读扫描一次，按 TMDB 编号索引已整理、尚未上传的剧集。"""
+        index = {}
+        if not root:
+            return index
+        base = Path(root)
+        if not base.is_absolute() or base == base.parent:
+            raise UncertainLibrary("待上传目录必须为绝对路径且不能是根目录")
+
+        def children(folder):
+            try:
+                return list(folder.iterdir())
+            except FileNotFoundError:
+                return []  # 上传过程中空目录会被移除
+            except OSError as err:
+                raise UncertainLibrary(f"无法读取待上传目录 {folder}: {err}") from err
+
+        video_extensions = VIDEO | {".m4v", ".webm", ".mpg", ".mpeg", ".flv", ".rmvb"}
+        for category in ("tv", "am", "zy"):
+            folder = base / category
+            if folder.is_symlink():
+                continue
+            for entry in children(folder):
+                if entry.is_symlink() or not entry.is_dir():
+                    continue
+                # 支持分类下直接存剧，也支持中间有一层地区目录。
+                shows = [entry] if re.search(r"\{tmdb-\d+\}", entry.name, re.I) else children(entry)
+                for show in shows:
+                    match = re.search(r"\{tmdb-(\d+)\}", show.name, re.I)
+                    if not match or show.is_symlink() or not show.is_dir():
+                        continue
+                    for item in children(show):
+                        if item.is_symlink():
+                            continue
+                        season_dir = re.fullmatch(r"Season[ ._-]*(\d+)", item.name, re.I)
+                        default = int(season_dir[1]) if season_dir else None
+                        for video in children(item) if season_dir and item.is_dir() else [item]:
+                            if video.suffix.lower() not in video_extensions:
+                                continue
+                            if video.is_symlink() or not video.is_file() or is_variant_file(video.name):
+                                continue
+                            try:
+                                if not video.stat().st_size:
+                                    continue
+                                season, episodes = file_scope(video.name, default)
+                            except (FileNotFoundError, UnsafeSelection):
+                                continue
+                            if not season or (default is not None and season != default):
+                                continue
+                            for episode in episodes:
+                                staged = index.setdefault(match[1], cls())
+                                staged.episodes.setdefault((season, episode), []).append({"Path": video.name})
+        return index
+
+    def with_staging(self, staged):
+        """合并仅供画质决策，不改变媒体库快照或下载任务的入库状态。"""
+        if not staged:
+            return self
+        episodes = self.episodes.copy()
+        for key, versions in staged.episodes.items():
+            episodes[key] = episodes.get(key, []) + versions
+        return Library(episodes, self.servers, self.unplaced)
 
     def coverage(self):
         result = {}

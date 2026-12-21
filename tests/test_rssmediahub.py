@@ -3,6 +3,7 @@ import importlib
 import sys
 import types
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -16,6 +17,29 @@ hr = importlib.import_module('hubtest.hr')
 
 
 class EpisodeTitleTests(unittest.TestCase):
+    def test_staged_season_and_media_identity(self):
+        engine = importlib.import_module("hubtest.engine")
+        with TemporaryDirectory() as root:
+            for category in ("am/日漫", "zy", "tv/欧美", "movie"):
+                folder = Path(root) / category / "蓝色音乐节 (2022) {tmdb-209504}/Season 04"
+                folder.mkdir(parents=True)
+                for name in ("蓝色音乐节 S04E01 2160p.mkv", "Show S03E02.mkv", "Show S04E03.srt",
+                             "Show S04E04.mkv.part", "Show S04E05 花絮.mkv"):
+                    (folder / name).write_bytes(b"x")
+                (folder / "Show S04E06.mp4").touch()
+            staged = engine.Library.staging_index(root)
+            self.assertEqual(set(staged), {"209504"})
+            self.assertEqual(staged["209504"].coverage(), {"4": [1]})
+            self.assertEqual(len(staged["209504"].episodes[4, 1]), 3)
+            lib = engine.Library({(4, 1): [{"Path": "Show S04E01 1080p.mkv"}]})
+            view = lib.with_staging(staged["209504"])
+            self.assertEqual(len(lib.episodes[4, 1]), 1)
+            plan = engine.decide([1, 2], 4, view, (2160, 1, 2),
+                                 lambda item: engine.quality(item["Path"], item),
+                                 mode="chase", target=engine.TARGETS["2160p"])
+            self.assertEqual(plan.selected, {2})
+            self.assertEqual(engine.Library.staging_index(""), {})
+
     def test_alternate_number(self):
         clean = importlib.import_module('hubtest.engine').episode_title
         title = "Show S10E19 2160p-FROGWeb[凡人修仙传 第10季 对应单季E177- | 第10季 第19集]"

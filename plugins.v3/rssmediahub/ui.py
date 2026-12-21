@@ -124,7 +124,7 @@ def form(parts):
                            "大小留空不限，范围示例 1-20。保存目录留空时沿用下载器设置。", True)]
             if key == "series":
                 body += [group("站点与升级", "upgrade_policy site_priority", collapsed=True),
-                         group("媒体库与查重", "library_servers query_retries absence_minutes pending_hours",
+                         group("媒体库与查重", "staging_root library_servers query_retries absence_minutes pending_hours",
                                "查询重试 1–5 次，复核间隔 1–120 分钟，重复保护 1–72 小时。", True)]
             defaults[key+"_display_limit"] = 30
             controls["display_limit"] = node("VSelect", model=key+"_display_limit", label="详情页展示条数",

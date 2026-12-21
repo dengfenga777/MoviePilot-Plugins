@@ -7,6 +7,7 @@ import json
 import re
 import time
 import unittest
+from tempfile import TemporaryDirectory
 from enum import Enum
 from pathlib import Path
 from threading import Lock
@@ -409,6 +410,62 @@ class PluginTests(unittest.TestCase):
         return lambda last: engine.Library({(1,i):version(i) for i in range(1,last+1)})
     def chase(self):
         self.plugin._mode='chase'; self.plugin._target_quality='2160p'; self.plugin._max_downloads=2
+    def stage(self, *names):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.plugin._staging_root = tmp.name
+        folder = Path(tmp.name) / "tv/欧美/Show (2026) {tmdb-301494}/Season 01"
+        folder.mkdir(parents=True)
+        for name in names:
+            (folder / name).write_bytes(b"video")
+        return folder
+
+    def test_staged_target_after_pending_expiry(self):
+        self.chase()
+        self.plugin.media.media_source.value = "themoviedb"
+        ns["query_library"].return_value = engine.Library()
+        self.feed("Show.S01E01-E06.2160p.WEB-DL")
+        with patch.object(time, "time", return_value=100000):
+            self.run_check()
+        self.stage(*(f"Show S01E{i:02} 2160p.WEB-DL.mkv" for i in range(1, 7)))
+        DownloadHelper.services["QB"].instance.get_torrents.return_value = ([{"progress": 1}], False)
+        self.feed("Show.S01E01-E06.2160p.HDR10.WEB-DL")
+        with patch.object(time, "time", return_value=136000):
+            self.run_check()
+        self.assertEqual(len(Download.calls), 1)
+        record = self.plugin.data["decisions_v1"][-1]
+        self.assertEqual(record["staged"], list(range(1, 7)))
+        self.assertEqual(record["missing"], [])
+        self.assertEqual(record["existing"], [])
+        self.assertEqual(record["selected"], [])
+
+    def test_staged_partial_pack_and_real_upgrade(self):
+        self.chase()
+        self.stage("Show S01E10 2160p.mkv", "Show S01E11 1080p.mkv")
+        ns["query_library"].return_value = self.chase_library(range(1, 10))(9)
+        self.run_check()
+        self.assertEqual(Download.calls[0]["episodes"], {11, 12})
+        record = self.plugin.data["decisions_v1"][-1]
+        self.assertEqual(record["upgrades"], [11])
+        self.assertEqual(record["missing"], [12])
+
+    def test_staging_is_not_permanent_or_cached_as_imported(self):
+        folder = self.stage("Show S01E11-E12 2160p.mkv")
+        ns["query_library"].return_value = self.library()
+        self.run_check()
+        self.assertFalse(Download.calls)
+        (folder / "Show S01E11-E12 2160p.mkv").unlink()
+        self.run_check()
+        self.assertEqual(Download.calls[0]["episodes"], {11, 12})
+
+    def test_staging_defers_unidentifiable_whole_pack(self):
+        self.stage("Show S01E11 2160p.mkv")
+        self.pack(["节目 20261010 上.mkv", "节目 20261010 下.mkv"])
+        ns["query_library"].return_value = engine.Library()
+        self.run_check()
+        self.assertFalse(Download.calls)
+        self.assertEqual(self.plugin.data["decisions_v1"][-1]["status"], "deferred")
+
     def test_chase_fast_then_single_upgrade_then_stop(self):
         self.chase(); lib=self.chase_library()
         qb=DownloadHelper.services['QB'].instance

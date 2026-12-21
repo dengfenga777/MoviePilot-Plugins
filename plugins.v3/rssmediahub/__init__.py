@@ -9,7 +9,7 @@ class RssMediaHub(_PluginBase):
     plugin_name = "RSS 影视与保种管理"
     plugin_desc = "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。"
     plugin_icon = "rss.png"
-    plugin_version = "1.2.1"
+    plugin_version = "1.2.2"
     plugin_author = "misaya"
     author_url = "https://github.com/dengfenga777"
     plugin_config_prefix = "rssmediahub_"

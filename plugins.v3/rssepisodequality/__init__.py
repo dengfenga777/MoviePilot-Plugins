@@ -321,7 +321,7 @@ class RssEpisodeQuality(_PluginBase):
     # 插件图标
     plugin_icon = "rss.png"
     # 插件版本
-    plugin_version = "1.5.15"
+    plugin_version = "1.5.16"
     # 插件作者
     plugin_author = "jxxghp / misaya"
     # 作者主页
@@ -355,6 +355,7 @@ class RssEpisodeQuality(_PluginBase):
     _smart_quality: bool = True
     _skip_unknown_episodes: bool = True
     _history_limit: int = 1000
+    _staging_root: str = "/downloads/gd"
     _library_servers: str = ""
     _mode: str = "missing"
     _upgrade_policy: str = "balanced"
@@ -400,6 +401,7 @@ class RssEpisodeQuality(_PluginBase):
             self._action = config.get("action") or "download"
             self._save_path = str(config.get("save_path") or "").strip()
             self._size_range = config.get("size_range")
+            self._staging_root = str(config.get("staging_root", "/downloads/gd") or "").strip()
             self._library_servers = str(config.get("library_servers") or "").strip()
             self._mode = config.get("mode") or "missing"
             self._upgrade_policy = config.get("upgrade_policy") or "balanced"
@@ -817,6 +819,7 @@ class RssEpisodeQuality(_PluginBase):
         ] + [{
             'component': 'VCard',
             'content': [{'component': 'VCardText', 'content': [
+                {'component': 'VTextField', 'props': {'model': 'staging_root', 'label': '待上传根目录（容器内路径，留空关闭）'}},
                 {'component': 'VTextField', 'props': {'model': 'library_servers', 'label': '查重媒体服务器名称（逗号分隔；留空使用全部启用服务）'}},
                 {'component': 'VSelect', 'props': {'model': 'mode', 'label': '下载模式', 'items': [
                     {'title': '追更优先：新集立即下，之后只升级一次到目标画质', 'value': 'chase'},
@@ -856,7 +859,7 @@ class RssEpisodeQuality(_PluginBase):
             "action": "download",
             "save_path": "",
             "size_range": "",
-            "library_servers": "", "mode": "chase", "upgrade_policy": "balanced",
+            "staging_root": "/downloads/gd", "library_servers": "", "mode": "chase", "upgrade_policy": "balanced",
             "target_quality": "2160p", "max_downloads": 2, "site_priority": "",
             "query_retries": 3, "absence_minutes": 10, "pending_hours": 6,
         }
@@ -1088,6 +1091,7 @@ class RssEpisodeQuality(_PluginBase):
             "action": self._action,
             "save_path": self._save_path,
             "size_range": self._size_range,
+            "staging_root": self._staging_root,
             "library_servers": self._library_servers,
             "mode": self._mode,
             "upgrade_policy": self._upgrade_policy,
@@ -1154,7 +1158,7 @@ class RssEpisodeQuality(_PluginBase):
                                          self._size_range, self._skip_unknown_episodes,
                                          self._smart_quality, self._action, self._mode,
                                          self._target_quality, self._upgrade_policy, self._max_downloads,
-                                         self._library_servers], default=str))
+                                         self._library_servers, self._staging_root], default=str))
 
     def __load_skip_cache(self, fingerprint) -> dict:
         cache = self.get_data("rss_skip_cache_v1")
@@ -1677,6 +1681,7 @@ class RssEpisodeQuality(_PluginBase):
         if not self._library_servers and set(services) != enabled_names:
             raise ValueError("部分已启用媒体服务器没有运行实例，本轮停止")
         libraries = {}
+        staging = Library.staging_index(self._staging_root) if candidates and self._action == "download" else {}
         # 熔断：连续多部剧查询失败说明媒体库整体不可用，剩余候选直接暂缓，不再逐部重试
         library_failures = 0
         library_down = None
@@ -1709,6 +1714,7 @@ class RssEpisodeQuality(_PluginBase):
                     continue
                 if library is None:
                     continue
+                staged = staging.get(identity[1]) if identity[0] in ("tmdb", "themoviedb") else None
                 seasons = list(getattr(meta, "season_list", None) or [])
                 requested = sorted(set(meta.episode_list or []))
                 torrent_content = None
@@ -1724,7 +1730,11 @@ class RssEpisodeQuality(_PluginBase):
                         meta.begin_season = chosen_season
                         meta.end_season = None
                     except UnsafeSelection as err:
-                        if getattr(err, "fetch_failed", False):
+                        if staged and (not chosen_season or len(seasons) > 1 or
+                                       str(chosen_season) in staged.coverage()):
+                            self.__audit(mediainfo, title, "deferred", key=rss_key,
+                                         reason="待上传目录已有剧集，无法确认整包范围，暂缓下载")
+                        elif getattr(err, "fetch_failed", False):
                             self.__audit(mediainfo, title, "deferred", key=rss_key, reason=str(err))
                         else:
                             history = self.__direct_download(context, rss_key, str(err), downloadchain,
@@ -1753,9 +1763,12 @@ class RssEpisodeQuality(_PluginBase):
                 else:
                     target = None
                     axes = {"resolution": (0,), "balanced": (0, 1), "source": (0, 1, 2)}[self._upgrade_policy]
-                plan = decide(requested, season, library, candidate,
+                staged_eps = staged.coverage().get(str(season), []) if staged else []
+                plan = decide(requested, season, library.with_staging(staged), candidate,
                               lambda item: quality(str(item.get("Path") or item.get("Name") or ""), item),
                               mode=self._mode, upgrade_axes=axes, target=target)
+                for ep in set(requested).intersection(staged_eps):
+                    plan.reasons[str(ep)] = "待上传目录已有，" + plan.reasons[str(ep)]
                 # Any in-flight download protects its episodes across RSS sources, even if
                 # a better candidate arrives; reconsider upgrades after transfer or expiry.
                 blocked = []
@@ -1787,7 +1800,7 @@ class RssEpisodeQuality(_PluginBase):
 
                 def plan_details():
                     return {"site": site_labels.get(rss_key, ""), "season": season, "requested": requested,
-                            "existing": library.coverage().get(str(season), []),
+                            "existing": library.coverage().get(str(season), []), "staged": staged_eps,
                             "missing": sorted(plan.missing), "upgrades": sorted(plan.upgrades & selected),
                             "selected": sorted(selected), "pending": sorted(blocked),
                             "candidate_quality": candidate, "reasons": plan.reasons}
@@ -1795,7 +1808,7 @@ class RssEpisodeQuality(_PluginBase):
                 self.__audit(mediainfo, title, "planned" if selected else "skipped", key=rss_key, **details)
                 if not selected:
                     # 结论只取决于库内版本与候选标题时，缓存一段时间，免得每轮重复识别和查库
-                    if not blocked and plan.reasons and all(
+                    if not blocked and not staged_eps and plan.reasons and all(
                             any(reason in str(text) for reason in SETTLED_REASONS)
                             for text in plan.reasons.values()):
                         self.__remember_skip(skip_cache, rss_key, "无需下载", SETTLED_SKIP_HOURS)
