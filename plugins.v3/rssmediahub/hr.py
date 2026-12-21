@@ -1,4 +1,4 @@
-"""CHD per-torrent evidence. Missing fields never imply an exemption."""
+"""CHD per-torrent evidence. Release-group fallback applies only without HR evidence."""
 import html
 import re
 from urllib.parse import urlsplit
@@ -7,9 +7,34 @@ CHD_HOST = re.compile(r"(?:^|\.)(?:(?:pt)?chdbits?\.[a-z0-9.-]+|rainbowisland\.c
 CHD_TAG = re.compile(r"彩虹[岛島]|(?<![a-z0-9])(?:pt)?chd(?:bits?)?(?![a-z0-9])", re.I)
 HR = r"(?:h\s*&?\s*r|hit[ -]?and[ -]?run)"
 NEGATIVE = re.compile(rf"(?:chd[ _-]*)?(?:no[ _-]*{HR}|[无無]\s*{HR}|{HR}\s*[:：=]\s*(?:[无無否]|no|false))", re.I)
-LIMIT = {"none": 0, "unknown": 120, "hr": 120, "H3": 72, "H5": 120, "legacy": 120}
-LABEL = {"none": "明确无 HR", "unknown": "未识别", "hr": "有 HR · 未分级",
+LIMIT = {"external": 0, "none": 0, "unknown": 120, "hr": 120, "H3": 72, "H5": 120, "legacy": 120}
+LABEL = {"external": "非官组 · 未见 HR 标记", "none": "明确无 HR", "unknown": "未识别", "hr": "有 HR · 未分级",
          "H3": "H3", "H5": "H5", "legacy": "旧记录 · 未分级"}
+
+
+def release_group(title):
+    """Parse the final release suffix, ignoring media extensions and badges."""
+    name = re.sub(r"\.(?:mkv|mp4|ts|m2ts|avi|iso)$", "", str(title).strip(), flags=re.I)
+    name = re.sub(r"(?:\s*(?:\[[^\]]*\]|【[^】]*】))+$", "", name).strip()
+    match = re.search(r"[-@]([A-Za-z][A-Za-z0-9_]{1,23})$", name)
+    if not match:
+        return ""
+    group = match[1]
+    if group.upper() in {"DL", "RIP", "HD", "MA", "DTS", "HDR", "AAC", "HEVC", "WEB",
+                         "WEBDL", "WEBRIP", "RAY", "BLURAY", "REMUX", "H264", "H265", "X264",
+                         "X265", "FLAC", "ATMOS", "TRUEHD", "PROPER", "REPACK", "COMPLETE",
+                         "DV", "SDR", "HDR10", "HFR", "UHD", "HDTV", "MULTI", "IMAX"}:
+        return ""
+    return group
+
+
+def group_policy(state, title):
+    if state != "unknown":
+        return state
+    group = release_group(title)
+    if not group or "CHD" in group.upper() or re.search(r"[-@]CHD\w*\b|【官[组組]】|\[官方\]", title, re.I):
+        return "unknown"
+    return "external"
 
 
 def chd_url(url):
@@ -79,7 +104,7 @@ def rss_state(result, site, url):
 
 
 def rss_hours(result, site, url):
-    return LIMIT.get(rss_state(result, site, url), 0)
+    return LIMIT.get(group_policy(rss_state(result, site, url), result.get("title") or ""), 0)
 
 
 def stored(value):
@@ -98,7 +123,9 @@ def classify(item, records, confirmed_site=False):
     saved = stored(records.get(item["id"].lower()))
     if not (confirmed_site or saved or CHD_TAG.search(" ".join(tags) + " " + note) or chd_url(item["tracker"])):
         return None
-    return combine(saved, evidence(note), evidence(item["name"]), *(evidence(tag) for tag in tags))
+    state = combine(saved, evidence(note), evidence(item["name"]), *(evidence(tag) for tag in tags))
+    # Apply only at evaluation time so a later H3/H5 tag always takes effect.
+    return group_policy(state, item["name"])
 
 
 def protection(item, downloader, records):

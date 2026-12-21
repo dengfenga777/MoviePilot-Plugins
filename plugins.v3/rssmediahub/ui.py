@@ -17,7 +17,7 @@ ICONS = {"movie": "mdi-movie-outline", "series": "mdi-television-play", "cleanup
 RULES = {
     "movie": "UBits 仅下载近三个自然年的电影。所有站点过滤印度出品及合拍作品。",
     "series": "UBits 单集照常追更。超过 50 GiB 或大小不明的多集包和无集号资源会跳过。所有站点过滤印度出品及合拍作品。",
-    "cleanup": "明确无 HR 按普通规则清理。H3 保护 72 小时，H5 和未识别保护 120 小时。免费不代表无 HR。",
+    "cleanup": "非官组未见 HR 标记时按普通规则清理。H3 保护 72 小时，H5 保护 120 小时。官组或制作组不明且 HR 未识别时保护 120 小时。",
 }
 
 
@@ -169,12 +169,7 @@ def overview(parts, history, now):
 
 
 def release_group(title):
-    """Use the release suffix only for display, never as a tracker signal."""
-    name = re.sub(r"\.(?:mkv|mp4|ts|m2ts|avi|iso)$", "", str(title).strip(), flags=re.I)
-    match = re.search(r"-([A-Za-z][A-Za-z0-9_]{1,23})(?:\s*\[[^\]]*\])*\s*$", name)
-    if not match or match[1].upper() in {"DL", "RIP", "HD", "MA", "DTS", "HDR", "AAC", "HEVC"}:
-        return "未识别"
-    group = match[1]
+    group = hr.release_group(title) or "未识别"
     return "HHWEB（憨憨）" if group.upper() == "HHWEB" else group
 
 
@@ -253,7 +248,7 @@ def protection(entries, problem):
         rows.append(label(" · ".join(f"{hr.LABEL[k]} {v} 个" for k,v in counts.items() if v)))
     elif not problem:
         rows.append(label("当前列表未识别到 CHD 任务"))
-    rows.append(label("免费不代表无 HR。未识别时按 120 小时保护，仅统计 qB 列表中可识别的任务。", SMALL+"margin-top:8px;"))
+    rows.append(label("非官组未见 HR 标记时按普通规则清理。制作组由名称后缀推断，未向站点核实。", SMALL+"margin-top:8px;"))
     if entries:
         items = []
         for left, state, title, site in entries:

@@ -31,9 +31,9 @@ class HRTests(unittest.TestCase):
         self.assertFalse(hr.chd_url('https://example.org/ptchdbits.co'))
 
     def run_cleanup(self, hours, tags='', tracker='https://tracker.chdbits.xyz/announce',
-                    records=None, companion=False, failed=False):
+                    records=None, companion=False, failed=False, title="a"):
         task = _t('a', 300, 0, path='/downloads/season', tags=tags)
-        task.update(seeding_time=hours*3600, completion_on=1, tracker=tracker)
+        task.update(name=title, seeding_time=hours*3600, completion_on=1, tracker=tracker)
         entries = [task]
         if companion:
             entries.append(_t('b', 200, 30, path='/downloads/season/e01.mkv'))
@@ -96,6 +96,25 @@ class HRTests(unittest.TestCase):
         self.assertFalse(self.run_cleanup(40,tracker=tracker))
         self.assertTrue(self.run_cleanup(40,'无HR',tracker=tracker))
         self.assertFalse(self.run_cleanup(40,'H3',tracker=tracker))
+
+    def test_external_group_fallback(self):
+        for name in ("Show-HHWEB", "Show-AAC-UBWEB.mkv", "Show-WiKi [Free]", "Show-FROGWeb"):
+            self.assertTrue(self.run_cleanup(1, title=name, records={"a": "unknown"}))
+            self.assertFalse(self.run_cleanup(1, "MOVIEPILOT", title=name))
+            self.assertFalse(self.run_cleanup(1, "H3", title=name, companion=True))
+            self.assertFalse(self.run_cleanup(80, title=name, records={"a":"H5"}))
+            self.assertFalse(self.run_cleanup(80, title=name, records={"a":120}))
+        self.assertFalse(self.run_cleanup(80, title="Show-HHWEB [H5]"))
+        self.assertFalse(self.run_cleanup(80, "三级置顶", title="Show-HHWEB"))
+        self.assertTrue(self.run_cleanup(72, "H3", title="Show-HHWEB"))
+        self.assertEqual(hr.rss_hours({"title":"Show-HHWEB"}, "彩虹岛", ""),0)
+        self.assertEqual(hr.rss_hours({"title":"Show-HHWEB", "hr":5}, "彩虹岛", ""),120)
+
+    def test_official_and_ambiguous_groups(self):
+        for title in ("Show-CHD", "Show-CHDWEB", "Movie-sh@CHDBits", "Movie-CHDPAD",
+                      "Show-CHD-Other", "Show.WEB-DL", "Movie", "Show.Blu-Ray", "Show-HEVC"):
+            self.assertFalse(self.run_cleanup(119,title=title))
+            self.assertTrue(self.run_cleanup(120,title=title))
 
     def test_unknown_tracker(self):
         self.assertFalse(self.run_cleanup(20,tracker='',failed=True))
