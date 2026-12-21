@@ -45,16 +45,23 @@ def rss_hours(result, site, url):
     return level or 120
 
 
-def protection(item, downloader, records):
-    """Return a blocking reason. Unknown CHD level gets the longer window."""
-    seconds = item["actual_seed"]
-    if seconds >= 120 * 3600:
-        return ""
+def known_hours(item, records):
     tags = " ".join(item["tags"])
     note = item["comment"]
     saved = records.get(item["id"].lower(), 0)
     known = saved or CHD_TAG.search(tags + " " + note) or chd_url(item["tracker"])
     if not known:
+        return 0
+    return max(saved, hours(tags), hours(note), hours(item["name"])) or 120
+
+
+def protection(item, downloader, records):
+    """Return a blocking reason. Unknown CHD level gets the longer window."""
+    seconds = item["actual_seed"]
+    if seconds >= 120 * 3600:
+        return ""
+    limit = known_hours(item, records)
+    if not limit:
         try:
             trackers = downloader.get_trackers(item["id"])
             urls = [x for x in (trackers or []) if "://" in str(x)]
@@ -64,7 +71,7 @@ def protection(item, downloader, records):
             return "Tracker 来源不明"
         if not any(chd_url(x) for x in urls):
             return ""
-    limit = max(saved, hours(tags), hours(note), hours(item["name"])) or 120
+        limit = max(hours(" ".join(item["tags"])), hours(item["comment"]), hours(item["name"])) or 120
     if seconds < limit * 3600:
         return f"CHD HR 保护，实际做种 {seconds / 3600:.1f} / {limit} 小时"
     return ""

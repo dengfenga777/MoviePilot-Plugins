@@ -2,14 +2,14 @@ from threading import RLock
 import re
 from app.sdk.plugin import _PluginBase
 from app.sdk.logging import logger
-from . import movie, series, cleanup
+from . import movie, series, cleanup, ui
 
 
 class RssMediaHub(_PluginBase):
     plugin_name = "RSS 影视与保种管理"
     plugin_desc = "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。"
     plugin_icon = "rss.png"
-    plugin_version = "1.0.0"
+    plugin_version = "1.1.0"
     plugin_author = "misaya"
     author_url = "https://github.com/dengfenga777"
     plugin_config_prefix = "rssmediahub_"
@@ -74,32 +74,8 @@ class RssMediaHub(_PluginBase):
         for _, part in self._parts.values():
             part.stop_service()
 
-    @staticmethod
-    def _form_item(node, prefix):
-        if isinstance(node, list):
-            return [RssMediaHub._form_item(x, prefix) for x in node]
-        if not isinstance(node, dict):
-            return node
-        return {k: prefix + v if k == "model" and isinstance(v, str)
-                else RssMediaHub._form_item(v, prefix) for k, v in node.items()}
-
     def get_form(self):
-        content, defaults = [], {}
-        for key, (title, part) in self._parts.items():
-            nodes, values = part.get_form()
-            content.append({"component": "h3", "props": {"class": "my-3"}, "text": title})
-            if key == "cleanup":
-                content.append({"component": "VAlert", "props": {"type": "info", "variant": "tonal",
-                                "class": "mb-3"}, "text": "CHD 正常下载。H3 保护 72 小时，H5 和未知等级保护 120 小时。按 qB 实际做种时间判断，同一组共用文件同时保护。"})
-            for node in nodes:
-                rows = node["content"] if node["component"] == "VForm" else [node]
-                content.extend(self._form_item(rows, key + "_"))
-            defaults.update({key + "_" + k: v for k, v in values.items()})
-        return [{"component": "VForm", "content": content}], defaults
+        return ui.form(self._parts)
 
     def get_page(self):
-        page = []
-        for title, part in self._parts.values():
-            page.append({"component": "h3", "props": {"class": "my-3"}, "text": title})
-            page.extend(part.get_page() or [])
-        return page
+        return ui.page(self._parts, self.get_data, self._settings)

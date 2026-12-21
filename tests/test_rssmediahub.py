@@ -71,5 +71,31 @@ class HRTests(unittest.TestCase):
         self.assertTrue(self.run_cleanup(20,tracker='https://other.example/announce'))
 
 
+
+class HubUITests(unittest.TestCase):
+    def setUp(self):
+        self.ui = importlib.import_module('hubtest.ui')
+
+    def test_range_and_masking(self):
+        self.assertEqual(self.ui.episode_text([1,2,3,5,9,10]),'E01–E03、E05、E09–E10')
+        self.assertNotIn('example.org', self.ui.clean('https://example.org/rss?passkey=sample'))
+
+    def test_dashboard_read_only(self):
+        qb = Mock()
+        qb.get_torrents.return_value = ([dict(id='a', name='test', tags=['H3'], actual_seed=3600,
+            comment='', tracker='https://tracker.chdbits.xyz/', save_path='/downloads')], False)
+        part = NS(service_infos={'qb':NS(instance=qb)}, _downloaders=['qb'], _check_path='',
+                  build_item=lambda name, task:task)
+        self.assertEqual(self.ui.inspection(part,{}),('/downloads',[(71*3600,72,'test')],''))
+        self.assertEqual([m[0] for m in qb.method_calls],['get_torrents'])
+        qb.get_torrents.return_value = ([], True)
+        self.assertTrue(self.ui.inspection(part,{})[2])
+
+    def test_history_presentation(self):
+        row = dict(title='电影', time='2026-01-01', record_id='example')
+        card = self.ui.history_card('movie',row)
+        self.assertIn('plugin/RssMediaHub/movie/delete_history', str(card))
+        self.assertNotIn('series/delete_history',str(card))
+
 if __name__ == '__main__':
     unittest.main()

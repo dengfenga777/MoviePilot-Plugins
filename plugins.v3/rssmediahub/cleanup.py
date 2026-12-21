@@ -332,41 +332,6 @@ class QbLowSpaceCleanup(Feature):
             "dry_run": True
         }
 
-    def get_page(self) -> List[dict]:
-        history = self.get_data("history") or []
-        if not history:
-            return [{
-                "component": "div",
-                "text": "暂无删种记录",
-                "props": {"class": "text-center"}
-            }]
-
-        contents = []
-        for item in history[:30]:
-            contents.append({
-                "component": "VCard",
-                "content": [
-                    {
-                        "component": "VCardTitle",
-                        "props": {"class": "text-subtitle-1"},
-                        "text": f"{item.get('time')} {item.get('mode')}"
-                    },
-                    {
-                        "component": "VCardText",
-                        "text": (
-                            f"删除前剩余：{item.get('free_before')}，"
-                            f"删除：{item.get('deleted_count')} 组，"
-                            f"释放约：{item.get('deleted_size')}"
-                        )
-                    }
-                ]
-            })
-        return [{
-            "component": "div",
-            "props": {"class": "grid gap-3 grid-info-card"},
-            "content": contents
-        }]
-
     def stop_service(self):
         try:
             if self._scheduler:
@@ -427,7 +392,7 @@ class QbLowSpaceCleanup(Feature):
                     logger.error(f"qB空间不足删种：获取 {downloader_name} 种子失败，本次不删除")
                     return
                 for torrent in result or []:
-                    item = self.__build_item(downloader_name, torrent)
+                    item = self.build_item(downloader_name, torrent)
                     if item:
                         torrents.append(item)
 
@@ -585,7 +550,7 @@ class QbLowSpaceCleanup(Feature):
             logger.error(f"qB空间不足删种：删除失败：{text_item}")
         return success
 
-    def __build_item(self, downloader_name: str, torrent: Any) -> Optional[dict]:
+    def build_item(self, downloader_name: str, torrent: Any) -> Optional[dict]:
         torrent_id = self.__torrent_attr(torrent, "hash")
         if not torrent_id:
             return None
