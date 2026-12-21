@@ -1,4 +1,17 @@
 {
+  "RssMediaHub": {
+    "name": "RSS 影视与保种管理",
+    "description": "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。",
+    "labels": "RSS,电影,剧集,qBittorrent,CHD,保种",
+    "version": "1.0.0",
+    "icon": "rss.png",
+    "author": "misaya",
+    "level": 2,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v1.0.0": "独立调度三个模块，保留 UBits 限制和印度出品过滤，按实际做种时间保护 CHD 与共用文件。"
+    }
+  },
   "RssSubscribeNoNotify": {
     "name": "自定义订阅无通知",
     "description": "定时刷新 RSS 报文，识别内容后添加订阅或直接下载，不发送系统通知。",

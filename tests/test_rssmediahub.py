@@ -1,0 +1,75 @@
+"""Exercise the merged cleanup with an in-memory downloader only."""
+import importlib
+import sys
+import types
+import unittest
+from unittest.mock import Mock, patch
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from test_qb_low_space_cleanup import _stub_moviepilot, _Downloader, _t, GB
+
+pkg = types.ModuleType('hubtest')
+pkg.__path__ = [str(Path(__file__).resolve().parents[1] / 'plugins.v3/rssmediahub')]
+sys.modules['hubtest'] = pkg
+hr = importlib.import_module('hubtest.hr')
+
+
+class HRTests(unittest.TestCase):
+    def test_markers(self):
+        for marker, expected in [('H3',72), ('[H5]',120), ('H&amp;R:&nbsp;</b>5day',120),
+                                 ('H&R: 3 days',72), ('H3 H5',120), ('H&R',120),
+                                 ('三级置顶',120), ('CHDWEB',0), ('H265',0)]:
+            with self.subTest(marker=marker):
+                self.assertEqual(hr.hours(marker), expected)
+
+    def test_scope(self):
+        self.assertEqual(hr.rss_hours({'labels':['H3']}, '彩虹岛', ''),72)
+        self.assertEqual(hr.rss_hours({'hr':5}, '', 'https://ptchdbits.co/rss'),120)
+        self.assertEqual(hr.rss_hours({}, 'CHDBits', ''),120)
+        self.assertEqual(hr.rss_hours({'title':'CHDWEB H5'}, 'other', 'https://example.org'),0)
+        self.assertFalse(hr.chd_url('https://example.org/ptchdbits.co'))
+
+    def run_cleanup(self, hours, tags='', tracker='https://tracker.chdbits.xyz/announce',
+                    records=None, companion=False, failed=False):
+        task = _t('a', 300, 0, path='/downloads/season', tags=tags)
+        task.update(seeding_time=hours*3600, completion_on=1, tracker=tracker)
+        entries = [task]
+        if companion:
+            entries.append(_t('b', 200, 30, path='/downloads/season/e01.mkv'))
+        downloader = _Downloader(entries)
+        downloader.get_trackers = lambda key: None if failed else [tracker]
+        services = {'qb': NS(instance=downloader)}
+        with patch.dict(sys.modules):
+            _stub_moviepilot(services)
+            module = importlib.import_module('hubtest.cleanup')
+            owner = Mock()
+            owner.get_data.side_effect=lambda k: records if k=='chd_hr_v1' else []
+            part = module.QbLowSpaceCleanup(owner,'cleanup')
+            part.init_plugin(dict(enabled=True, cron='*/30 * * * *', downloaders=['qb'],
+                                  check_path='/', dry_run=False))
+            with patch.object(module.shutil,'disk_usage',return_value=NS(free=900*GB)):
+                part.cleanup()
+            return downloader.deleted
+
+    def test_h3_and_h5(self):
+        for level,bound in [('H3',72), ('H5',120),('',120)]:
+            self.assertFalse(self.run_cleanup(bound-1,level))
+            self.assertTrue(self.run_cleanup(bound,level))
+
+    def test_actual_seed_only(self):
+        self.assertFalse(self.run_cleanup(0,'H3'))
+        self.assertFalse(self.run_cleanup(73,'H3',records={'a':120}))
+        self.assertTrue(self.run_cleanup(73,records={'a':72}))
+
+    def test_cross_seed(self):
+        self.assertFalse(self.run_cleanup(80,'H5',companion=True))
+        self.assertTrue(self.run_cleanup(120,'H5',companion=True))
+
+    def test_unknown_tracker(self):
+        self.assertFalse(self.run_cleanup(20,tracker='',failed=True))
+        self.assertTrue(self.run_cleanup(20,tracker='https://other.example/announce'))
+
+
+if __name__ == '__main__':
+    unittest.main()
