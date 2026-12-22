@@ -118,7 +118,7 @@ def form(parts):
             body.append(group("订阅计划", "enabled notify cron action onlyonce"))
             if key == "series":
                 body.append(group("画质与追更", "mode smart_quality target_quality max_downloads",
-                                  "追更优先时先下载新集，再按目标画质升级。次数含首次下载，可选 1–5 次。"))
+                                  "追更优先时先下载新集，再按目标画质升级。次数含首次下载，可选 1–5 次。自动下载时，整包 ≥ 300 GiB 或单次选中 ≥ 100 集就跳过。单集不受整包大小限制。"))
             body += [fold("订阅地址", "展开编辑", [box("padding:0 16px 16px;", controls.pop("address"))]),
                      group("筛选与保存", "filter proxy include exclude size_range save_path",
                            "大小留空不限，范围示例 1-20。保存目录留空时沿用下载器设置。", True)]

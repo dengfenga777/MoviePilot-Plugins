@@ -28,7 +28,7 @@ from . import hr, notices
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
-                     episode_title, TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
+                     episode_title, pack_guard, torrent_guard, TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
                      is_variant_file, is_host_variant, set_host_variant)
 from .adapters import query_library, submit_selected, TORRENT_EXISTS
 
@@ -1175,15 +1175,9 @@ class RssEpisodeQuality(Feature):
         return [f"{source}:{mediainfo.media_id}:S{int(season)}:E{int(ep)}"
                 for ep in sorted(set(episodes))]
 
-    def __torrent_scope(self, context, downloader, default_season=None):
+    @staticmethod
+    def __torrent_scope(torrent, default_season=None):
         """读取种子文件列表的季集；文件名没写季号（如 TVB 的“Ep31”）时沿用标题的季号。"""
-        from torrentool.api import Torrent
-        content, _, _ = downloader.download_torrent(context.torrent_info)
-        if not isinstance(content, bytes):
-            err = UnsafeSelection("无法取得种子文件，暂缓")
-            err.fetch_failed = True
-            raise err
-        torrent = Torrent.from_string(content)
         season_episodes = {}
         for file in torrent.files:
             if Path(file.name).suffix.lower() not in VIDEO or is_special(file.name) or is_variant_file(file.name):
@@ -1195,7 +1189,7 @@ class RssEpisodeQuality(Feature):
         if len(season_episodes) != 1:
             raise UnsafeSelection("种子不是明确单季资源")
         season, episodes = next(iter(season_episodes.items()))
-        return content, season, sorted(episodes)
+        return season, sorted(episodes)
 
     def __task_downloading(self, record, services, cache) -> bool:
         """True while the submitted task still has data to fetch; raises when unknown."""
@@ -1236,7 +1230,7 @@ class RssEpisodeQuality(Feature):
             return False
 
     def __direct_download(self, context, rss_key, cause, downloadchain, download_services, skip_cache,
-                          history, site_label):
+                          history, site_label, torrent_content):
         """认不出集号时不做严格选集，整个种子交给 MoviePilot 原生下载；同一条目只下一次。"""
         mediainfo, torrentinfo = context.media_info, context.torrent_info
         title = torrentinfo.title
@@ -1249,7 +1243,8 @@ class RssEpisodeQuality(Feature):
             return history
         downloadchain.direct = True
         try:
-            result = downloadchain.download_single(context=context, save_path=self._save_path or None,
+            result = downloadchain.download_single(context=context, torrent_content=torrent_content,
+                                                   save_path=self._save_path or None,
                                                    downloader=downloader_name, username="RSS剧集优选")
         finally:
             downloadchain.direct = False
@@ -1542,6 +1537,12 @@ class RssEpisodeQuality(Feature):
             title = torrentinfo.title
             try:
                 selected = set()
+                if self._action == "download":
+                    # Reject a clearly advertised huge pack before querying the library.
+                    guard = pack_guard(getattr(torrentinfo, "size", None), len(meta.episode_list or []), 0)
+                    if guard:
+                        self.__audit(mediainfo, title, "skipped", key=rss_key, reason=guard)
+                        continue
                 try:
                     identity = (mediainfo.media_source.value, str(mediainfo.media_id))
                     if identity not in libraries:
@@ -1573,11 +1574,16 @@ class RssEpisodeQuality(Feature):
                 # 标题没有集数（整季包/更新包）：拆包按文件名识别，再和媒体库对比只下缺的集；
                 # 实在认不出就直接下载整个种子——宁愿多下，也不错过
                 if not requested:
+                    from torrentool.api import Torrent
+                    torrent_content, _, _ = downloadchain.download_torrent(torrentinfo)
+                    if not isinstance(torrent_content, bytes):
+                        raise UnsafeSelection("无法取得种子文件，暂缓")
+                    torrent = Torrent.from_string(torrent_content)
                     try:
                         if len(seasons) > 1:
                             raise UnsafeSelection("标题包含多季")
-                        torrent_content, chosen_season, requested = self.__torrent_scope(
-                            context, downloadchain, default_season=meta.begin_season or 1)
+                        chosen_season, requested = self.__torrent_scope(
+                            torrent, default_season=meta.begin_season or 1)
                         meta.begin_season = chosen_season
                         meta.end_season = None
                     except UnsafeSelection as err:
@@ -1585,12 +1591,14 @@ class RssEpisodeQuality(Feature):
                                        str(chosen_season) in staged.coverage()):
                             self.__audit(mediainfo, title, "deferred", key=rss_key,
                                          reason="待上传目录已有剧集，无法确认整包范围，暂缓下载")
-                        elif getattr(err, "fetch_failed", False):
+                        elif self._action != "download":
                             self.__audit(mediainfo, title, "deferred", key=rss_key, reason=str(err))
+                        elif guard := torrent_guard(torrent):
+                            self.__audit(mediainfo, title, "skipped", key=rss_key, reason=guard)
                         else:
                             history = self.__direct_download(context, rss_key, str(err), downloadchain,
                                                              download_services, skip_cache, history,
-                                                             site_labels.get(rss_key, ""))
+                                                             site_labels.get(rss_key, ""), torrent_content)
                         continue
                 if chosen_season is None or len(seasons) > 1 or not requested:
                     self.__audit(mediainfo, title, "deferred", key=rss_key, reason="候选没有可信的单季集数")
@@ -1674,7 +1682,8 @@ class RssEpisodeQuality(Feature):
                     if not isinstance(torrent_content, bytes):
                         raise UnsafeSelection("无法验证种子文件，拒绝磁力或整包回退")
                     from torrentool.api import Torrent
-                    intent_hash = Torrent.from_string(torrent_content).info_hash
+                    torrent = Torrent.from_string(torrent_content)
+                    intent_hash = torrent.info_hash
                     if not intent_hash:
                         raise UnsafeSelection("种子缺少可确认的任务Hash")
                     # 同一种子（其他站点的不同 RSS 条目）也适用升级防循环
@@ -1689,6 +1698,11 @@ class RssEpisodeQuality(Feature):
                         if not selected:
                             self.__audit(mediainfo, title, "skipped", key=rss_key, **details)
                             continue
+                    guard = torrent_guard(torrent, requested, selected)
+                    if guard:
+                        self.__audit(mediainfo, title, "skipped", key=rss_key, reason=guard,
+                                     selected_count=len(selected), season=season)
+                        continue
                     downloadchain.selection_season = season
                     downloadchain.selection_upgrade = {"episodes": set(plan.upgrades) & selected,
                                                        "quality": candidate, "axes": axes}

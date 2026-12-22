@@ -16,6 +16,43 @@ sys.modules['hubtest'] = pkg
 hr = importlib.import_module('hubtest.hr')
 
 
+class PackGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = importlib.import_module("hubtest.engine")
+
+    def test_thresholds(self):
+        guard = self.engine.pack_guard
+        size = 300 * 1024**3
+        self.assertFalse(guard(size-1, 300, 99))
+        self.assertTrue(guard(size, 2, 1))
+        self.assertTrue(guard(str(size), 848, 543))
+        self.assertTrue(guard(None, 100, 100))
+        self.assertFalse(guard(size*2, 1, 1))
+
+    def test_strict_uses_actual_pack_size_and_selected_count(self):
+        guard = self.engine.torrent_guard
+        pack = NS(files=[NS(name=f"Show.S01E{i:03d}.mkv") for i in range(1, 121)], total_size=2**30)
+        self.assertFalse(guard(pack, range(120), set(range(99))))
+        self.assertTrue(guard(pack, range(120), set(range(100))))
+        pack.total_size = 300 * 2**30
+        self.assertTrue(guard(pack, [1], {1}))
+        single = NS(files=[NS(name="E01.mkv"),NS(name="E01.srt")],total_size=pack.total_size)
+        self.assertFalse(guard(single,[1],{1}))
+
+    def test_whole_pack_fallback(self):
+        guard = self.engine.torrent_guard
+        pack = NS(files=[NS(name="clip.mkv")]*100, total_size=2**30)
+        self.assertTrue(guard(pack))
+        pack.files = [NS(name="part.mkv"),NS(name="E01-E99.mkv")]
+        self.assertTrue(guard(pack))
+        pack.files = [NS(name="E001-E848.mkv")]
+        self.assertTrue(guard(pack))
+        pack.files = [NS(name="clip.mp4")]*2
+        self.assertFalse(guard(pack))
+        pack.total_size = 300*2**30
+        self.assertTrue(guard(pack))
+
+
 class EpisodeTitleTests(unittest.TestCase):
     def test_staged_season_and_media_identity(self):
         engine = importlib.import_module("hubtest.engine")

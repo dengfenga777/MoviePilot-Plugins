@@ -560,6 +560,42 @@ def subtitle_scope(name, default_season):
     return season, set()
 
 
+PACK_BYTES = 300 * 1024**3
+PACK_EPISODES = 100
+
+
+def pack_guard(size, pack_count, selected_count):
+    """Size applies to a whole pack. Count only the episodes being submitted."""
+    if selected_count >= PACK_EPISODES:
+        return f"超大合集保护：一次选中 {selected_count} 集，达到 {PACK_EPISODES} 集"
+    try:
+        size = int(size or 0)
+    except (ValueError, TypeError, OverflowError):
+        size = 0  # The actual torrent size is checked again before submission.
+    if pack_count > 1 and size >= PACK_BYTES:
+        return f"超大合集保护：整包 {size / 1024**3:.2f} GiB，达到 300 GiB"
+    return ""
+
+
+def torrent_guard(torrent, requested=(), selected=None):
+    """Unknown-scope fallback downloads all videos, including unnumbered ones."""
+    videos = [f for f in torrent.files if PurePosixPath(f.name).suffix.lower() in VIDEO]
+    count = max(len(videos), len(requested))
+    if selected is None:
+        # Direct download: count multiple episodes in a single file as well.
+        total = 0
+        for f in videos:
+            try:
+                numbers = _episodes_in(PurePosixPath(f.name).stem)
+            except UnsafeSelection:
+                return "超大合集保护：无法安全确认整包集数"
+            total += max(1, len(numbers))
+        count = max(count, total)
+        if not videos and len(torrent.files) > 1:
+            count = max(count, len(torrent.files))
+    return pack_guard(torrent.total_size, count, count if selected is None else len(selected))
+
+
 def select_files(files, season, selected):
     if not selected or not files:
         raise UnsafeSelection('选集清单或文件列表为空')
