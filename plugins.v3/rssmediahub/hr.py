@@ -7,8 +7,8 @@ CHD_HOST = re.compile(r"(?:^|\.)(?:(?:pt)?chdbits?\.[a-z0-9.-]+|rainbowisland\.c
 CHD_TAG = re.compile(r"彩虹[岛島]|(?<![a-z0-9])(?:pt)?chd(?:bits?)?(?![a-z0-9])", re.I)
 HR = r"(?:h\s*&?\s*r|hit[ -]?and[ -]?run)"
 NEGATIVE = re.compile(rf"(?:chd[ _-]*)?(?:no[ _-]*{HR}|[无無]\s*{HR}|{HR}\s*[:：=]\s*(?:[无無否]|no|false))", re.I)
-LIMIT = {"external": 0, "none": 0, "unknown": 120, "hr": 120, "H3": 72, "H5": 120, "legacy": 120}
-LABEL = {"external": "非官组 · 未见 HR 标记", "none": "明确无 HR", "unknown": "未识别", "hr": "有 HR · 未分级",
+LIMIT = {"H1": 24, "H2": 48, "pending": 120, "retry": 120, "verified": 0, "external": 0, "none": 0, "unknown": 120, "hr": 120, "H3": 72, "H5": 120, "legacy": 120}
+LABEL = {"H1": "H1", "H2": "H2", "pending": "等待核验", "retry": "核验失败 · 自动重试", "verified": "详情页已核实 · 无 HR", "external": "非官组 · 未见 HR 标记", "none": "明确无 HR", "unknown": "未识别", "hr": "有 HR · 未分级",
          "H3": "H3", "H5": "H5", "legacy": "旧记录 · 未分级"}
 
 
@@ -46,7 +46,7 @@ def chd_url(url):
 
 def combine(*states):
     # An old numeric 120 could mean either H5 or a fallback. Do not shorten it.
-    for state in ("H5", "legacy", "H3", "hr", "none", "unknown"):
+    for state in ("H5", "legacy", "H3", "H2", "H1", "hr", "retry", "pending", "verified", "none", "unknown"):
         if state in states:
             return state
     return None
@@ -60,11 +60,11 @@ def evidence(value, *, structured=False):
             return "none"
         if text.casefold() in ("1", "true", "yes", "是"):
             return "hr"
-        if re.fullmatch(r"[35](?:\s*(?:days?|d|天))?", text, re.I):
+        if re.fullmatch(r"[1235](?:\s*(?:days?|d|天))?", text, re.I):
             return "H" + text[0]
-        if re.fullmatch(r"(?:72|120)\s*(?:hours?|h|小时)?", text, re.I):
-            return "H3" if text.startswith("72") else "H5"
-    for level, limit in ((5, 120), (3, 72)):
+        if re.fullmatch(r"(?:24|48|72|120)\s*(?:hours?|h|小时)?", text, re.I):
+            return "H" + str(int(re.match(r"\d+", text)[0]) // 24)
+    for level, limit in ((5, 120), (3, 72), (2, 48), (1, 24)):
         if re.search(rf"(?<![a-z0-9])h(?:&?r)?[-_ ]?{level}(?![a-z0-9])"
                      rf"|{HR}\s*[:：=-]?\s*{level}\s*(?:days?|d\b|天)"
                      rf"|{HR}\s*[:：=-]?\s*{limit}\s*(?:hours?|h\b|小时)", text, re.I):
@@ -87,7 +87,7 @@ def evidence(value, *, structured=False):
 
 
 def hours(text):
-    return {"H3": 72, "H5": 120, "hr": 120}.get(evidence(text), 0)
+    return {"H1": 24, "H2": 48, "H3": 72, "H5": 120, "hr": 120}.get(evidence(text), 0)
 
 
 def rss_state(result, site, url):
@@ -108,6 +108,11 @@ def rss_hours(result, site, url):
 
 
 def stored(value):
+    if isinstance(value, dict):
+        detail = value.get("detail")
+        state = {"none": "verified", "H1": "H1", "H2": "H2", "H3": "H3", "H5": "H5"}.get(detail)
+        state = state or ("retry" if value.get("tries") else "pending")
+        return combine(state, value.get("signal"))
     if value == 120:
         return "legacy"
     if value == 72:

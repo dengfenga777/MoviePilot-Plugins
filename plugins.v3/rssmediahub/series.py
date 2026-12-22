@@ -1092,6 +1092,25 @@ class RssEpisodeQuality(Feature):
         self.save_data("library_snapshot_v2", snapshots)
         return library
 
+    def _recover_hr(self, feed_results):
+        # Older records retained RSS fingerprints, never guess an ID from a title.
+        try:
+            from . import chd
+            records = self.owner.get_data("chd_hr_v1") or {}
+            missing = {k for k, v in records.items() if not isinstance(v, dict)}
+            if not missing:
+                return
+            links = {self.__rss_key(r): (r.get("link"), r.get("enclosure"))
+                     for _, _, r in feed_results if chd.torrent_id(r.get("link"), r.get("enclosure"))}
+            for attempts in (self.get_data("upgrade_attempts_v1") or {}).values():
+                for attempt in attempts:
+                    key = attempt.get("hash")
+                    if key in missing and attempt.get("rss") in links:
+                        self.owner.remember_hr(key, "unknown", *links[attempt["rss"]])
+                        missing.remove(key)
+        except Exception as exc:
+            logger.warning(f"CHD 旧记录补查暂缓：{type(exc).__name__}")
+
     def __fetch_rss(self, url: str) -> List[dict]:
         """读取单个 RSS 源；请求或解析失败重试一次，任何异常只影响当前源。"""
         for attempt in range(2):
@@ -1238,7 +1257,7 @@ class RssEpisodeQuality(Feature):
             self.__audit(mediainfo, title, "failed", key=rss_key, site=site_label,
                          reason=getattr(downloadchain, "last_error", None) or "下载链未接受资源")
             return history
-        self.owner.remember_hr(result, self._hr_by_key.get(rss_key))
+        self.owner.remember_hr(result, self._hr_by_key.get(rss_key), torrentinfo.page_url, torrentinfo.enclosure)
         self.__audit(mediainfo, title, "submitted", key=rss_key, torrent_hash=str(result), site=site_label,
                      reasons={"direct": f"认不出集号（{cause}），直接下载整个种子"})
         self.__remember_skip(skip_cache, rss_key, "已直接下载", DIRECT_SKIP_HOURS)
@@ -1322,6 +1341,7 @@ class RssEpisodeQuality(Feature):
         for feed_index, url in enumerate(urls):
             logger.info(f"剧集优选：读取第 {feed_index + 1} 个 RSS 源")
             feed_results.extend((feed_index, url, result) for result in self.__fetch_rss(url))
+        self._recover_hr(feed_results)
         site_keys = [line.strip() for line in self._site_priority.splitlines() if line.strip()]
         chase_target = TARGETS.get(self._target_quality, TARGETS["2160p"]) if self._mode == "chase" else None
         site_labels = {}
@@ -1717,8 +1737,8 @@ class RssEpisodeQuality(Feature):
                         self.__audit(mediainfo, title, "failed", key=rss_key,
                                      reason=downloadchain.last_error or "下载链未接受资源", **details)
                         continue
-                    self.owner.remember_hr(intent_hash, self._hr_by_key.get(rss_key))
-                    self.owner.remember_hr(result, self._hr_by_key.get(rss_key))
+                    self.owner.remember_hr(intent_hash, self._hr_by_key.get(rss_key), torrentinfo.page_url, torrentinfo.enclosure)
+                    self.owner.remember_hr(result, self._hr_by_key.get(rss_key), torrentinfo.page_url, torrentinfo.enclosure)
                     # 记录每集的下载来源，供上面的升级防循环判断
                     for ep in selected:
                         attempt_key = self.__episode_key(mediainfo, season, ep)

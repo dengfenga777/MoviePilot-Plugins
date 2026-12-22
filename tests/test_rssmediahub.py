@@ -50,6 +50,43 @@ class EpisodeTitleTests(unittest.TestCase):
 
 
 class HRTests(unittest.TestCase):
+    def test_chd_details(self):
+        chd = importlib.import_module('hubtest.chd')
+        sample = ('<a href="userdetails.php?id=42">H&amp;R: 0</a>'
+                  '<img class="sticky1">免费<a href="download.php?id=92&amp;extra=1">下载</a>'
+                  '<table><tr><td class="rowhead">基本信息</td><td>大小：1 GB 类型: Movies {}'
+                  '</td></tr><tr><td class="rowhead">种子文件</td></tr></table>')
+        self.assertEqual(chd.parse(sample.format(""), "92"), "none")
+        self.assertIsNone(chd.parse(sample.format(""), "93"))
+        self.assertIsNone(chd.parse(sample.replace("userdetails", "login").format(""), "92"))
+        self.assertIsNone(chd.parse(sample.replace("种子文件", "").format(""), "92"))
+        self.assertIsNone(chd.parse(sample.format("H&amp;R: 7day"), "92"))
+        self.assertEqual(hr.evidence(1, structured=True), "hr")
+        for n in (1, 2, 3, 5):
+            level = f"H{n}"
+            for label in (level, f"<b>H&amp;R:&nbsp;</b>{n}day"):
+                self.assertEqual(chd.parse(sample.format(label), "92"), level)
+                self.assertEqual(hr.hours(label), n*24)
+            record = chd.completed(chd.enqueue("unknown", "unknown", "92"), level, 0)
+            self.assertFalse(self.run_cleanup(n*24-1, records={"a":record}))
+            self.assertTrue(self.run_cleanup(n*24, records={"a":record}))
+
+    def test_chd_retry_and_cache(self):
+        chd = importlib.import_module('hubtest.chd')
+        url = "https://ptchdbits.co/details.php?id=42"
+        self.assertEqual(chd.torrent_id(url), "42")
+        self.assertIsNone(chd.torrent_id(url.replace(".co", ".co.invalid")))
+        self.assertIsNone(chd.torrent_id(url, url+"1"))
+        entry = chd.enqueue(None, "unknown", "42")
+        failed = chd.completed(entry, None, 100)
+        self.assertEqual(hr.stored(failed), "retry")
+        self.assertGreater(failed["next"], 100)
+        self.assertFalse(self.run_cleanup(90, title="A-HHWEB", records={"a":failed}))
+        clean = chd.completed(failed, "none", 300)
+        self.assertTrue(self.run_cleanup(1, title="A-CHDWEB", records={"a":clean}))
+        self.assertEqual(chd.enqueue(clean, "unknown", "42"), clean)
+        self.assertEqual(hr.stored(chd.enqueue(clean, "H5", "42")), "H5")
+
     def test_markers(self):
         for marker, expected in [('H3',72), ('[H5]',120), ('H&amp;R:&nbsp;</b>5day',120),
                                  ('H&R: 3 days',72), ('H3 H5',120), ('H&R',120),

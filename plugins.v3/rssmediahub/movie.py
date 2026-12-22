@@ -1073,7 +1073,8 @@ class RssSubscribeMovieNoNotify(Feature):
                 continue
             logger.info(f'{mediainfo.title_year} 共 {len(candidates)} 个版本，'
                         f'{"补中字版" if sub_upgrade else "升级" if record else "下载"}：{candidate["title"]}')
-            self.owner.remember_hr(result, candidate["hr_state"])
+            self.owner.remember_hr(result, candidate["hr_state"], candidate["torrentinfo"].page_url,
+                                   candidate["torrentinfo"].enclosure)
             downloads[media_key] = {
                 "res": max(candidate["res"], int((record or {}).get("res") or 0)),
                 "count": (record or {}).get("count", 0) + 1,

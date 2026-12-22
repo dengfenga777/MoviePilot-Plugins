@@ -17,7 +17,7 @@ ICONS = {"movie": "mdi-movie-outline", "series": "mdi-television-play", "cleanup
 RULES = {
     "movie": "UBits 仅下载近三个自然年的电影。所有站点过滤印度出品及合拍作品。",
     "series": "UBits 单集照常追更。超过 50 GiB 或大小不明的多集包和无集号资源会跳过。所有站点过滤印度出品及合拍作品。",
-    "cleanup": "非官组未见 HR 标记时按普通规则清理。H3 保护 72 小时，H5 保护 120 小时。官组或制作组不明且 HR 未识别时保护 120 小时。",
+    "cleanup": "详情页确认无 HR 时按普通规则清理。H1 / H2 / H3 / H5 分别保护 24 / 48 / 72 / 120 小时。官组或制作组不明且 HR 未识别时保护 120 小时。",
 }
 
 
@@ -242,7 +242,7 @@ def protection(entries, problem):
     active = [row for row in entries if row[0]>0]
     badge = pill("数据不全", "220,146,45") if problem else pill(f"{len(active)} 个保护中")
     rows = [box(ROW, label("CHD 保种", BOLD), badge),
-            label("H3 · 72 小时　 H5 / 未分级 · 120 小时", SMALL+"margin:12px 0 6px;")]
+            label("H1 · 24h　H2 · 48h　H3 · 72h　H5 / 未分级 · 120h", SMALL+"margin:12px 0 6px;")]
     if problem:
         rows.append(label(problem))
     if entries:
@@ -250,7 +250,7 @@ def protection(entries, problem):
         rows.append(label(" · ".join(f"{hr.LABEL[k]} {v} 个" for k,v in counts.items() if v)))
     elif not problem:
         rows.append(label("当前列表未识别到 CHD 任务"))
-    rows.append(label("非官组未见 HR 标记时按普通规则清理。制作组由名称后缀推断，未向站点核实。", SMALL+"margin-top:8px;"))
+    rows.append(label("按种子详情核验，免费与 HR 分开判断。核验失败自动重试，期间保留做种保护。", SMALL+"margin-top:8px;"))
     if entries:
         items = []
         for left, state, title, site in entries:

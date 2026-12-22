@@ -1,14 +1,15 @@
 {
   "RssMediaHub": {
     "name": "RSS 影视与保种管理",
-    "description": "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H3 / H5 保种保护。",
+    "description": "电影订阅、剧集优选与 qB 低空间清理，内置 CHD H1 / H2 / H3 / H5 保种保护。",
     "labels": "RSS,电影,剧集,qBittorrent,CHD,保种",
-    "version": "1.2.2",
+    "version": "1.3.0",
     "icon": "rss.png",
     "author": "misaya",
     "level": 2,
     "system_version": ">=3.0.0",
     "history": {
+      "v1.3.0": "CHD 下载后核验详情页，区分 H1、H2、H3、H5、无 HR 和查询失败，自动重试并按哈希缓存。",
       "v1.2.2": "剧集下载前按 TMDB、季集与画质核对待上传目录，避免等待入库期间重复补集。",
       "v1.2.1": "修复分季标题的对应单季编号被误识别为合集，避免重复补集失败。",
       "v1.2.0": "新增清理、查库故障与恢复、配置异常的结构化通知和模板预览样本。",
