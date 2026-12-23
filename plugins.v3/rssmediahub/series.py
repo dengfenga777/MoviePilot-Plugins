@@ -28,7 +28,7 @@ from . import hr, notices
 from app.schemas.types import MediaSource, SystemConfigKey, MediaType, MessageType
 
 from .engine import (Library, UncertainLibrary, UnsafeSelection, decide, quality, rank, file_scope, VIDEO,
-                     episode_title, pack_guard, torrent_guard, TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
+                     episode_title, verified_episodes, pack_guard, torrent_guard, TARGETS, meets_target, site_score, is_special, is_variant, chinese_names,
                      is_variant_file, is_host_variant, set_host_variant)
 from .adapters import query_library, submit_selected, TORRENT_EXISTS
 
@@ -56,6 +56,7 @@ lock = Lock()
 LIBRARY_BREAKER_THRESHOLD = 3
 # “已确认无需下载”的 RSS 条目缓存时长（小时）；期间删集需等缓存过期才会补回
 SETTLED_SKIP_HOURS = 6
+SELECTION_SKIP_HOURS = 6
 # 这些理由只取决于媒体库已有版本与候选标题，不会因等待而改变
 SETTLED_REASONS = ("已达到目标画质", "媒体库已有", "同档或降级，保留已有版本", "已有版本画质未知，保留已有版本",
                    "实际画质未知，保留已有版本", "候选未达到目标画质，等待更高画质", "已达每集最多下载次数",
@@ -1604,17 +1605,6 @@ class RssEpisodeQuality(Feature):
                     self.__audit(mediainfo, title, "deferred", key=rss_key, reason="候选没有可信的单季集数")
                     continue
                 season = int(meta.begin_season)
-                for episode in requested:
-                    pending_key = self.__episode_key(mediainfo, season, episode)
-                    if pending_key in ledger and self.__released_by_import(
-                            ledger[pending_key], library, season, episode, download_services, pending_cache):
-                        del ledger[pending_key]
-                        continue
-                    if (season, episode) in library.episodes and pending_key in ledger:
-                        record = ledger[pending_key]
-                        if (time.time() - float(record.get("submitted_at", 0)) >= self._pending_hours * 3600
-                                and not self.__pending_active(record, download_services, pending_cache)):
-                            del ledger[pending_key]
                 candidate = quality(title)
                 if self._mode == "chase":
                     target = TARGETS.get(self._target_quality, TARGETS["2160p"])
@@ -1623,39 +1613,84 @@ class RssEpisodeQuality(Feature):
                     target = None
                     axes = {"resolution": (0,), "balanced": (0, 1), "source": (0, 1, 2)}[self._upgrade_policy]
                 staged_eps = staged.coverage().get(str(season), []) if staged else []
-                plan = decide(requested, season, library.with_staging(staged), candidate,
-                              lambda item: quality(str(item.get("Path") or item.get("Name") or ""), item),
-                              mode=self._mode, upgrade_axes=axes, target=target)
-                for ep in set(requested).intersection(staged_eps):
-                    plan.reasons[str(ep)] = "待上传目录已有，" + plan.reasons[str(ep)]
-                # Any in-flight download protects its episodes across RSS sources, even if
-                # a better candidate arrives; reconsider upgrades after transfer or expiry.
-                blocked = []
-                for ep in list(plan.selected):
-                    pending_key = self.__episode_key(mediainfo, season, ep)
-                    if pending_key in ledger:
-                        if self.__pending_active(ledger[pending_key], download_services, pending_cache):
-                            plan.selected.remove(ep)
-                            plan.reasons[str(ep)] = "已有下载中或待入库的提交任务"
-                            blocked.append(ep)
-                        else:
+
+                def plan_for(requested):
+                    for episode in requested:
+                        pending_key = self.__episode_key(mediainfo, season, episode)
+                        if pending_key in ledger and self.__released_by_import(
+                                ledger[pending_key], library, season, episode, download_services, pending_cache):
                             del ledger[pending_key]
-                # 某集已经从这个 RSS 资源下载入库（无论当初是补缺还是升级），库内却仍判定它可升级，
-                # 说明标题声明的画质与实际不符。不再用同一资源“升级”，避免下载→入库→再升级的循环。
-                # 缺集不受影响：删集后仍可从同一资源补回。
-                for ep in sorted(plan.upgrades & plan.selected):
-                    tried = upgrade_attempts.get(self.__episode_key(mediainfo, season, ep), [])
-                    if any(item.get("rss") == rss_key for item in tried):
-                        plan.selected.discard(ep)
-                        plan.reasons[str(ep)] = "已从该资源下载过但库内画质仍低于其标题，疑似标题虚标，不再重复升级"
-                # 追更优先：每集下载次数（含首次）达到上限后不再升级；缺集补回不受限制
-                if self._mode == "chase":
+                            continue
+                        if (season, episode) in library.episodes and pending_key in ledger:
+                            record = ledger[pending_key]
+                            if (time.time() - float(record.get("submitted_at", 0)) >= self._pending_hours * 3600
+                                    and not self.__pending_active(record, download_services, pending_cache)):
+                                del ledger[pending_key]
+                    plan = decide(requested, season, library.with_staging(staged), candidate,
+                                  lambda item: quality(str(item.get("Path") or item.get("Name") or ""), item),
+                                  mode=self._mode, upgrade_axes=axes, target=target)
+                    for ep in set(requested).intersection(staged_eps):
+                        plan.reasons[str(ep)] = "待上传目录已有，" + plan.reasons[str(ep)]
+                    # Any in-flight download protects its episodes across RSS sources, even if
+                    # a better candidate arrives; reconsider upgrades after transfer or expiry.
+                    blocked = []
+                    for ep in list(plan.selected):
+                        pending_key = self.__episode_key(mediainfo, season, ep)
+                        if pending_key in ledger:
+                            if self.__pending_active(ledger[pending_key], download_services, pending_cache):
+                                plan.selected.remove(ep)
+                                plan.reasons[str(ep)] = "已有下载中或待入库的提交任务"
+                                blocked.append(ep)
+                            else:
+                                del ledger[pending_key]
+                    # 某集已经从这个 RSS 资源下载入库（无论当初是补缺还是升级），库内却仍判定它可升级，
+                    # 说明标题声明的画质与实际不符。不再用同一资源“升级”，避免下载→入库→再升级的循环。
+                    # 缺集不受影响：删集后仍可从同一资源补回。
                     for ep in sorted(plan.upgrades & plan.selected):
-                        count = len(upgrade_attempts.get(self.__episode_key(mediainfo, season, ep), []))
-                        if count >= self._max_downloads:
+                        tried = upgrade_attempts.get(self.__episode_key(mediainfo, season, ep), [])
+                        if any(item.get("rss") == rss_key for item in tried):
                             plan.selected.discard(ep)
-                            plan.reasons[str(ep)] = f"已达每集最多下载次数（{count}/{self._max_downloads}）"
+                            plan.reasons[str(ep)] = "已从该资源下载过但库内画质仍低于其标题，疑似标题虚标，不再重复升级"
+                    # 追更优先：每集下载次数（含首次）达到上限后不再升级；缺集补回不受限制
+                    if self._mode == "chase":
+                        for ep in sorted(plan.upgrades & plan.selected):
+                            count = len(upgrade_attempts.get(self.__episode_key(mediainfo, season, ep), []))
+                            if count >= self._max_downloads:
+                                plan.selected.discard(ep)
+                                plan.reasons[str(ep)] = f"已达每集最多下载次数（{count}/{self._max_downloads}）"
+                    return plan, blocked
+
+                plan, blocked = plan_for(requested)
                 selected = plan.selected
+                if selected and self._action == "download":
+                    if torrent_content is None:
+                        torrent_content, _, _ = downloadchain.download_torrent(torrentinfo)
+                    if not isinstance(torrent_content, bytes):
+                        raise UnsafeSelection("无法验证种子文件，拒绝磁力或整包回退")
+                    from torrentool.api import Torrent
+                    torrent = Torrent.from_string(torrent_content)
+                    intent_hash = torrent.info_hash
+                    if not intent_hash:
+                        raise UnsafeSelection("种子缺少可确认的任务Hash")
+                    guard = torrent_guard(torrent, requested, selected)
+                    if guard:
+                        self.__audit(mediainfo, title, "skipped", key=rss_key, reason=guard,
+                                     selected_count=len(selected), season=season)
+                        continue
+                    try:
+                        verified = verified_episodes(torrent, season, requested, selected)
+                    except UnsafeSelection as err:
+                        reason = f"选集预检失败，冷却 {SELECTION_SKIP_HOURS} 小时：{err}"
+                        self.__remember_skip(skip_cache, rss_key, reason, SELECTION_SKIP_HOURS)
+                        self.__audit(mediainfo, title, "deferred", key=rss_key, reason=reason,
+                                     season=season, requested=requested, selected=sorted(selected))
+                        continue
+                    if verified != requested:
+                        logger.info(f"剧集优选：{title} 标题集号 {requested} 按种子文件纠正为 {verified}，重新查重")
+                        requested = verified
+                        meta.begin_episode, meta.end_episode = requested[0], None
+                        plan, blocked = plan_for(requested)
+                        selected = plan.selected
 
                 def plan_details():
                     return {"site": site_labels.get(rss_key, ""), "season": season, "requested": requested,
@@ -1677,15 +1712,6 @@ class RssEpisodeQuality(Feature):
                     # Every download goes through the strict qBittorrent adapter.
                     # Save exact torrent identity before any downloader side effect. A crash
                     # after starting can then be reconciled against the real task on restart.
-                    if torrent_content is None:
-                        torrent_content, _, _ = downloadchain.download_torrent(torrentinfo)
-                    if not isinstance(torrent_content, bytes):
-                        raise UnsafeSelection("无法验证种子文件，拒绝磁力或整包回退")
-                    from torrentool.api import Torrent
-                    torrent = Torrent.from_string(torrent_content)
-                    intent_hash = torrent.info_hash
-                    if not intent_hash:
-                        raise UnsafeSelection("种子缺少可确认的任务Hash")
                     # 同一种子（其他站点的不同 RSS 条目）也适用升级防循环
                     repeated = {ep for ep in plan.upgrades & selected
                                 if any(item.get("hash") == intent_hash for item in
@@ -1698,11 +1724,6 @@ class RssEpisodeQuality(Feature):
                         if not selected:
                             self.__audit(mediainfo, title, "skipped", key=rss_key, **details)
                             continue
-                    guard = torrent_guard(torrent, requested, selected)
-                    if guard:
-                        self.__audit(mediainfo, title, "skipped", key=rss_key, reason=guard,
-                                     selected_count=len(selected), season=season)
-                        continue
                     downloadchain.selection_season = season
                     downloadchain.selection_upgrade = {"episodes": set(plan.upgrades) & selected,
                                                        "quality": candidate, "axes": axes}

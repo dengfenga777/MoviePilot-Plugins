@@ -77,6 +77,41 @@ class EpisodeTitleTests(unittest.TestCase):
             self.assertEqual(plan.selected, {2})
             self.assertEqual(engine.Library.staging_index(""), {})
 
+    def test_explicit_number_in_numeric_show(self):
+        clean = importlib.import_module("hubtest.engine").episode_title
+        title = "[电视剧]12 12 12 S01 2026 1080p ATVP WEB-DL H.264 DDP5.1.Atmos-HHWEB[12 12 12 | 第08集 | 1080p SDR]"
+        self.assertEqual(clean(title), title.replace("S01 ", "S01E08 "))
+        self.assertEqual(clean(clean(title)), clean(title))
+        for text in ("Show S01E09 [第08集]", "Show S01 E01-E08 [第08集]", "Show S01 [第01-08集]",
+                     "Show S01 S02 [第08集]", "Show S01 [全12集 | 第08集]", "Show S01 [第08集 | 第09集]",
+                     "Show S01 [第0集]", "Show S01 [剧情：回顾第08集]"):
+            self.assertEqual(clean(text), text)
+
+    def test_verified_episode_rechecks_library(self):
+        engine = importlib.import_module("hubtest.engine")
+        torrent = NS(files=[NS(name="12.12.12.S01.2026.1080p/12.12.12.S01E08.2026.1080p-HHWEB.mkv"),
+                            NS(name="12.12.12.S01E08.zh.srt")])
+        actual = engine.verified_episodes(torrent, 1, [12], {12})
+        self.assertEqual(actual, [8])
+        library = engine.Library({(1, 8): [{"Path": "12 12 12 S01E08 2160p.mkv"}]})
+        def plan(lib):
+            return engine.decide(actual, 1, lib, (1080, 0, 0),
+                                 lambda item: engine.quality(item["Path"], item), mode="missing").selected
+        self.assertEqual(plan(library), set())
+        self.assertEqual(plan(engine.Library()), {8})
+        self.assertEqual(plan(engine.Library().with_staging(library)), set())
+
+    def test_untrusted_conflict_never_expands(self):
+        engine = importlib.import_module("hubtest.engine")
+        for names in (["S02E08.mkv"], ["S01E08-E09.mkv"], ["S01E08.mkv", "S01E09.mkv"],
+                      ["S01E08.sample.mkv"], ["E08.mkv"], ["S01E08.srt"], ["S01E00.mkv"]):
+            with self.subTest(names=names), self.assertRaises(engine.UnsafeSelection):
+                engine.verified_episodes(NS(files=[NS(name=n) for n in names]), 1, [12], {12})
+        pack = NS(files=[NS(name="S01E08.mkv"), NS(name="S01E09.mkv")])
+        self.assertEqual(engine.verified_episodes(pack, 1, [8, 9], {9}), [8, 9])
+        with self.assertRaises(engine.UnsafeSelection):
+            engine.verified_episodes(pack, 1, [8, 9, 10], {9, 10})
+
     def test_alternate_number(self):
         clean = importlib.import_module('hubtest.engine').episode_title
         title = "Show S10E19 2160p-FROGWeb[凡人修仙传 第10季 对应单季E177- | 第10季 第19集]"

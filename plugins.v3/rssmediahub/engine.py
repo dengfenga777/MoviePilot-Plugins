@@ -7,8 +7,18 @@ from urllib.parse import urlparse
 
 
 def episode_title(title: str) -> str:
-    """仅清理分季标题中的另一套编号，保留主标题的单集或区间和原始种子信息。"""
+    """只调整交给 MetaInfo 的文本，原始 RSS 标题仍用于过滤、查重和通知。"""
     if not re.search(r'S\d{1,3}\s*E\d{1,4}', title, re.I):
+        # 憨憨等站点在方括号内重复数字剧名，MP 会把重复的数字当成集号。
+        # 仅将独立的“第08集”字段补到唯一的季号后，避免把范围或总集数改成单集。
+        seasons = list(re.finditer(r'(?i)(?<![a-z0-9])S\d{1,3}(?![a-z0-9])', title))
+        episodes = re.findall(r'(?:^|[\[【|｜])\s*第\s*(\d{1,4})\s*[集话話]\s*(?=$|[\]】|｜])', title)
+        if (len(seasons) == 1 and len(episodes) == 1 and int(episodes[0]) > 0
+                and not re.search(_EPISODE, title, re.I)
+                and not re.search(r'全\s*\d+\s*集|\d+\s*[-~～至–—]\s*\d+\s*集|合集|整季', title)
+                and len(re.findall(r'第\s*\d+\s*[集话話]', title)) == 1):
+            pos = seasons[0].end()
+            return f"{title[:pos]}E{int(episodes[0]):02d}{title[pos:]}"
         return title
     return re.sub(
         r'对应\s*(?:单季|单季版|总集数|绝对集数)\s*[:：]?\s*E\d+(?:\s*[-~～至–—]\s*(?:E?\d+)?)?',
@@ -628,3 +638,25 @@ def select_files(files, season, selected):
     if covered != selected:
         raise UnsafeSelection('种子文件不能完整覆盖指定集数')
     return enabled, disabled
+
+
+def verified_episodes(torrent, season, requested, selected):
+    """预检原选集。只允许同季、唯一正片、明确 SxxExx 的单集纠偏，绝不扩选整包。"""
+    files = [{'id': i, 'name': f.name} for i, f in enumerate(torrent.files)]
+    try:
+        select_files(files, season, selected)
+        return requested
+    except UnsafeSelection:
+        videos = [PurePosixPath(f['name']) for f in files if PurePosixPath(f['name']).suffix.lower() in VIDEO]
+        if len(requested) != 1 or len(videos) != 1:
+            raise
+        stem = videos[0].stem
+        matches = re.findall(r'(?i)(?<![a-z0-9])S(\d{1,3})E(\d{1,4})(?!\d)', stem)
+        if len(matches) != 1:
+            raise
+        actual_season, actual_episode = map(int, matches[0])
+        if actual_season != season or actual_episode in requested or actual_episode <= 0:
+            raise
+        # 同一视频含多集、花絮或季号冲突等情况仍须拒绝。
+        select_files(files, season, {actual_episode})
+        return [actual_episode]
